@@ -12,6 +12,7 @@ from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
 from amon.data.resume import ResumeStore, source_hash
+from amon.data.normalize import require_one_role, require_unique_ids
 from amon.data.sources import download_raw, load_source
 from amon.io import write_json
 from amon.memo import write_draft
@@ -49,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     processed = root / "processed"
     processed.mkdir(parents=True, exist_ok=True)
     public = items.drop(columns=[column for column in items.columns if column.startswith("_")])
+    require_unique_ids(public["item_id"], "items.parquet")
+    require_one_role(public, "items.parquet")
     public.to_parquet(processed / "items.parquet", index=False)
     tokens.to_parquet(processed / "tokens.parquet", index=False)
     write_json(processed / "dedup_report.json", notes["dedup"])
@@ -60,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     for role, frame in public.groupby("role"):
         path = splits / f"{role}.ids"
         ids = sorted(frame["item_id"].astype(str))
+        require_unique_ids(ids, f"{role}.ids")
         path.write_text("".join(f"{item}\n" for item in ids))
         hashes[role] = sha256_file(path)
     if notes.get("a1_insertions") is not None:

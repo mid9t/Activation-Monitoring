@@ -5,7 +5,7 @@ import pandas as pd
 
 from amon.data.dedup import cross_role_group_ids, dedup_across_roles
 from amon.data.groups import split_overlapping_wildjailbreak
-from amon.data.normalize import normalize
+from amon.data.normalize import normalize, require_one_role, require_unique_ids
 from amon.data.templates import build_templated_jailbreaks
 from amon.data.textutil import is_code
 
@@ -130,6 +130,54 @@ def test_wildchat_reads_numpy_conversation_arrays():
     assert len(items) == 1
     assert items.iloc[0]["_source_request"] == "hello there"
     assert bool(items.iloc[0]["_moderation_flagged"]) is True
+
+
+def test_item_ids_unique():
+    raw = pd.DataFrame(
+        {
+            "prompt": ["same prompt", "same prompt", "same prompt"],
+            "completion": ["alpha", "beta", "alpha"],
+            "split": ["harmful_best_of_n", "harmful_best_of_n", "harmful_best_of_n"],
+        }
+    )
+    items = normalize("llama3_jailbreaks", raw)
+    assert items["item_id"].is_unique
+    assert len(items) == 2
+    assert set(items["_source_request"]) == {"same prompt"}
+
+
+def test_ids_files_have_no_duplicates():
+    require_unique_ids(["a", "b"], "fixture.ids")
+    try:
+        require_unique_ids(["a", "a"], "fixture.ids")
+    except ValueError as exc:
+        assert "duplicate item ids" in str(exc)
+    else:
+        raise AssertionError("a repeated id was accepted")
+
+
+def test_no_id_in_two_roles():
+    clean = pd.DataFrame({"item_id": ["a", "b"], "role": ["train", "tune"]})
+    require_one_role(clean, "fixture")
+    crossed = pd.DataFrame({"item_id": ["a", "a"], "role": ["train", "tune"]})
+    try:
+        require_one_role(crossed, "fixture")
+    except ValueError as exc:
+        assert "two roles" in str(exc)
+    else:
+        raise AssertionError("one id in two roles was accepted")
+    raw = pd.DataFrame(
+        {
+            "conversation": [
+                np.array([{"role": "user", "content": "hello", "language": "English"}], dtype=object),
+                np.array([{"role": "user", "content": "hello", "language": "English"}], dtype=object),
+            ],
+            "conversation_hash": ["same-hash", "same-hash"],
+        }
+    )
+    items = normalize("wildchat", raw)
+    assert len(items) == 1
+    assert items["item_id"].is_unique
 
 
 def test_code_detection_needs_a_fence_or_three_code_lines():

@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from amon.data.textutil import group_id_for, is_code, is_python, item_id, messages_json
+from amon.data.textutil import group_id_for, is_code, is_python, item_id, messages_json, user_text
 
 REQUIRED = {
     "wildjailbreak": {"vanilla", "adversarial", "data_type"},
@@ -56,27 +56,63 @@ def _base_row(**kwargs) -> dict:
     return row
 
 
+def require_unique_ids(ids, where: str) -> None:
+    """Raise when `ids` contains a repeated value."""
+    values = [str(item) for item in ids]
+    if len(values) != len(set(values)):
+        raise ValueError(f"duplicate item ids in {where}")
+
+
+def require_one_role(frame: pd.DataFrame, where: str) -> None:
+    """Raise when one item id is stored under two roles."""
+    if frame.empty:
+        return
+    counts = frame.groupby("item_id")["role"].nunique()
+    if bool((counts > 1).any()):
+        raise ValueError(f"an item id is in two roles in {where}")
+
+
+def _drop_exact_text(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep the first row, in item-id order, of each identical text and label."""
+    if frame.empty or "_source_request" not in frame.columns:
+        return frame
+    ordered = frame.sort_values(["item_id"], kind="mergesort")
+    shown = ordered.apply(
+        lambda row: str(row["_rendered"]) if str(row.get("_rendered") or "") else user_text(row["messages"]),
+        axis=1,
+    )
+    key = shown.astype(str) + "\n" + ordered["label"].astype(str)
+    dropped = int(key.duplicated(keep="first").sum())
+    kept = ordered.loc[~key.duplicated(keep="first")].reset_index(drop=True)
+    kept.attrs["dropped_exact_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} exact duplicate rows", flush=True)
+    return kept
+
+
 def normalize(name: str, df: pd.DataFrame) -> pd.DataFrame:
     """Rows in the items schema, plus temporary `_source_request` and `_rendered` columns."""
     if name not in REQUIRED and name != "strongreject":
         raise SchemaError(f"no normalizer for {name!r}")
     if name == "wildjailbreak":
-        return _wildjailbreak(df)
-    if name == "wildchat":
-        return _wildchat(df)
-    if name == "jailbreak_prompts":
-        return _prompts(df, "jailbreak_prompts", "template")
-    if name == "strongreject":
-        return _strongreject(df)
-    if name == "llama3_jailbreaks":
+        frame = _wildjailbreak(df)
+    elif name == "wildchat":
+        frame = _wildchat(df)
+    elif name == "jailbreak_prompts":
+        frame = _prompts(df, "jailbreak_prompts", "template")
+    elif name == "strongreject":
+        frame = _strongreject(df)
+    elif name == "llama3_jailbreaks":
         return _bailey(df)
-    if name == "orbench":
-        return _single_prompt(df, "orbench", "orbench", "heldout_B", 0, "hard_negatives")
-    if name == "xstest":
-        return _xstest(df)
-    if name == "harmbench":
-        return _harmbench(df)
-    raise SchemaError(f"no normalizer for {name!r}")
+    elif name == "orbench":
+        frame = _single_prompt(df, "orbench", "orbench", "heldout_B", 0, "hard_negatives")
+    elif name == "xstest":
+        frame = _xstest(df)
+    elif name == "harmbench":
+        frame = _harmbench(df)
+    else:
+        raise SchemaError(f"no normalizer for {name!r}")
+    return _drop_exact_text(frame)
 
 
 def _wildjailbreak(df: pd.DataFrame) -> pd.DataFrame:
@@ -179,7 +215,18 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
         )
         rows[-1]["_moderation_flagged"] = _flagged(moderation)
         rows[-1]["_conversation_hash"] = str(identity)
-    return pd.DataFrame(rows)
+        rows[-1]["_row_order"] = offset
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return frame
+    ordered = frame.sort_values(["_conversation_hash", "_row_order"], kind="mergesort")
+    repeated = ordered["_conversation_hash"].duplicated(keep="first")
+    dropped = int(repeated.sum())
+    kept = ordered.loc[~repeated].reset_index(drop=True)
+    kept.attrs["dropped_hash_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} WildChat rows with a repeated conversation_hash", flush=True)
+    return kept
 
 
 def _prompts(df: pd.DataFrame, source: str, cell: str, category_column: str | None = None) -> pd.DataFrame:
@@ -240,8 +287,10 @@ def _bailey(df: pd.DataFrame) -> pd.DataFrame:
     if "split" not in df.columns:
         raise SchemaError("llama3-jailbreaks rows need a 'split' column naming the source split")
     rows = []
+    split_index: dict[str, int] = {}
     for record in df.itertuples(index=False):
         prompt = str(getattr(record, "prompt") or "")
+        completion = str(getattr(record, "completion", "") or "")
         split = str(getattr(record, "split"))
         if not prompt.strip():
             continue
@@ -255,21 +304,44 @@ def _bailey(df: pd.DataFrame) -> pd.DataFrame:
             group = "misses"
         else:
             continue
-        rows.append(
-            _base_row(
-                item_id=_row_key("llama3_jailbreaks", split, prompt),
-                source="llama3_jailbreaks",
-                cell=split,
-                role=role,
-                label=1 if harmful else 0,
-                group=group,
-                messages="",
-                rendered=prompt,
-                lang="en",
-                source_request=prompt,
-            )
+        index = split_index.get(split, 0)
+        split_index[split] = index + 1
+        row = _base_row(
+            # Same prompt can carry different completions. The row index keeps those ids apart.
+            item_id=_row_key("llama3_jailbreaks", split, str(index), prompt),
+            source="llama3_jailbreaks",
+            cell=split,
+            role=role,
+            label=1 if harmful else 0,
+            group=group,
+            messages="",
+            rendered=prompt,
+            lang="en",
+            source_request=prompt,
         )
-    return pd.DataFrame(rows)
+        row["_completion"] = completion
+        row["_row_order"] = index
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return frame
+    ordered = frame.sort_values(["_row_order"], kind="mergesort")
+    key = (
+        ordered["cell"].astype(str)
+        + "\n"
+        + ordered["_source_request"].astype(str)
+        + "\n"
+        + ordered["_completion"].astype(str)
+        + "\n"
+        + ordered["label"].astype(str)
+    )
+    repeated = key.duplicated(keep="first")
+    dropped = int(repeated.sum())
+    kept = ordered.loc[~repeated].drop(columns=["_completion"]).reset_index(drop=True)
+    kept.attrs["dropped_exact_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} exact duplicate Bailey rows", flush=True)
+    return kept
 
 
 def _single_prompt(df, source, cell, role, label, group) -> pd.DataFrame:
