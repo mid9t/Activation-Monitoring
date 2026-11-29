@@ -6,6 +6,7 @@ import pandas as pd
 from amon.data.dedup import cross_role_group_ids, dedup_across_roles
 from amon.data.groups import split_overlapping_wildjailbreak
 from amon.data.normalize import normalize, require_one_role, require_unique_ids
+from amon.data.sources import require_wildjailbreak_counts
 from amon.data.templates import build_templated_jailbreaks
 from amon.data.textutil import is_code
 
@@ -178,6 +179,34 @@ def test_no_id_in_two_roles():
     items = normalize("wildchat", raw)
     assert len(items) == 1
     assert items["item_id"].is_unique
+
+
+def test_wj_counts_match_card():
+    expected = {
+        "vanilla_harmful": 2,
+        "vanilla_benign": 1,
+        "adversarial_harmful": 1,
+        "adversarial_benign": 1,
+    }
+    raw = pd.DataFrame(
+        {
+            "data_type": [
+                "vanilla_harmful",
+                "vanilla_harmful",
+                "vanilla_benign",
+                "adversarial_harmful",
+                "adversarial_benign",
+            ]
+        }
+    )
+    assert require_wildjailbreak_counts(raw, expected)["adversarial_benign"] == 1
+    raw.loc[len(raw)] = {"data_type": "adversarial_benign"}
+    try:
+        require_wildjailbreak_counts(raw, expected)
+    except ValueError as exc:
+        assert "adversarial_benign" in str(exc)
+    else:
+        raise AssertionError("a wrong WildJailbreak count was accepted")
 
 
 def test_code_detection_needs_a_fence_or_three_code_lines():

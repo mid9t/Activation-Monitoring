@@ -9,6 +9,13 @@ heldout:
   C:  {non_english: 10000, code: 10000, exclude_languages_in_tune_slice: true}
 wildchat: {first_turn_only: true, min_tokens: 3, drop_moderation_flagged: true, max_per_neardup_cluster: 2}
 dedup:   {minhash_shingle_words: 5, minhash_perm: 128, jaccard: 0.8, embed_cosine: 0.9}
+# Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.
+wildjailbreak_rows:
+  vanilla_harmful: 50050
+  vanilla_benign: 50050
+  adversarial_harmful: 82728
+  adversarial_benign: 78731
+  card_gap: {adversarial_benign: {snapshot: 78731, card: 78706}}
 ordinary_audit:
   template_containment: 0.5
   min_template_shingles: 20

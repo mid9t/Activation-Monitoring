@@ -13,7 +13,7 @@ from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
 from amon.data.resume import ResumeStore, source_hash
 from amon.data.normalize import require_one_role, require_unique_ids
-from amon.data.sources import download_raw, load_source
+from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
 from amon.provenance import publish_manifest, sha256_file, write_manifest
@@ -111,7 +111,10 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore):
             print(f"resume {name}: {len(cached)} normalized rows", flush=True)
             continue
         download_raw(name, spec["repo"], revision, root / "raw" / name / revision)
-        frames[name] = normalize(name, load_source(name, models))
+        loaded = load_source(name, models)
+        if name == "wildjailbreak":
+            require_wildjailbreak_counts(loaded, data_cfg["wildjailbreak_rows"])
+        frames[name] = normalize(name, loaded)
         resume.save_frame(f"normalized_{name}", frames[name], fingerprint)
         print(f"{name}: {len(frames[name])} normalized rows", flush=True)
 

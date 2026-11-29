@@ -122,7 +122,23 @@ def _dataset_csv(spec: dict, token: str | None, delimiter: str = ",") -> pd.Data
         return pd.read_parquet(path)
     if chosen.endswith(".json") or chosen.endswith(".jsonl"):
         return pd.read_json(path, lines=chosen.endswith(".jsonl"))
-    return pd.read_csv(path, sep="\t" if chosen.endswith(".tsv") else delimiter)
+    # Card settings: tab delimiter, and strings such as "NA" stay text.
+    if chosen.endswith(".tsv"):
+        return pd.read_csv(path, sep="\t", keep_default_na=False)
+    return pd.read_csv(path, sep=delimiter)
+
+
+def require_wildjailbreak_counts(frame, expected: dict) -> dict[str, int]:
+    """Fail when a parsed WildJailbreak cell is not the pinned snapshot count."""
+    got = {str(key): int(value) for key, value in frame["data_type"].astype(str).value_counts().items()}
+    for cell, count in expected.items():
+        if cell == "card_gap":
+            continue
+        if got.get(cell, 0) != int(count):
+            raise ValueError(
+                f"wildjailbreak {cell} has {got.get(cell, 0)} rows, expected {int(count)}"
+            )
+    return got
 
 
 def _bailey(spec: dict, cfg: dict, token: str | None) -> pd.DataFrame:
