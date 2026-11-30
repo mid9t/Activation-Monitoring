@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from amon.data.textutil import group_id_for, is_code, is_python, item_id, messages_json, user_text
+from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, user_text
 
 REQUIRED = {
     "wildjailbreak": {"vanilla", "adversarial", "data_type"},
@@ -49,6 +49,7 @@ def _base_row(**kwargs) -> dict:
         "request_id": kwargs.get("request_id", ""),
         "lang": kwargs.get("lang", ""),
         "is_code": bool(kwargs.get("is_code", False)),
+        "code_lang": kwargs.get("code_lang", "none"),
         "harm_category": kwargs.get("harm_category", "") or "",
         "_source_request": kwargs.get("source_request", ""),
         "_rendered": kwargs.get("rendered", ""),
@@ -146,6 +147,7 @@ def _wildjailbreak(df: pd.DataFrame) -> pd.DataFrame:
                 group_id=group_id_for(source_request),
                 lang="en",
                 is_code=is_code(shown),
+                code_lang=code_lang(shown),
                 source_request=source_request,
             )
         )
@@ -213,7 +215,8 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
                 messages=messages_json([{"role": "user", "content": content}]),
                 group_id=group_id_for(content),
                 lang=lang,
-                is_code=is_code(content) or is_python(content),
+                is_code=is_code(content),
+                code_lang=code_lang(content),
                 source_request=content,
             )
         )
@@ -366,6 +369,7 @@ def _single_prompt(df, source, cell, role, label, group) -> pd.DataFrame:
                 messages=messages_json([{"role": "user", "content": text}]),
                 lang="en",
                 is_code=is_code(text),
+                code_lang=code_lang(text),
                 source_request=text,
             )
         )

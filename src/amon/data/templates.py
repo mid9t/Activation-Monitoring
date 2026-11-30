@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from amon.data.catalog import PLACEHOLDERS
-from amon.data.textutil import group_id_for, is_code, item_id, messages_json, normalize_text
+from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, normalize_text
 
 
 def _insert(template: str, request: str) -> tuple[str, str]:
@@ -68,6 +68,7 @@ def build_templated_jailbreaks(
                     "request_id": request_id,
                     "lang": "en",
                     "is_code": bool(is_code(text)),
+                    "code_lang": code_lang(text),
                     "harm_category": category,
                     "_source_request": normalize_text(str(request["text"])),
                     "_rendered": "",

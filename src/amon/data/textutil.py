@@ -23,7 +23,19 @@ _CODE_LINE = re.compile(
     r".+;\s*$"
     r")"
 )
-_PYTHON_HINT = re.compile(r"```(?:python|py)\b|(^|\n)\s*(def |class |import |from )", re.I)
+_FENCE = re.compile(r"```(.*?)```", re.DOTALL)
+_TRACEBACK = re.compile(r"Traceback \(most recent call last\):")
+_PY_DEF = re.compile(r"(?m)^\s*(?:async\s+)?def\s+\w+\s*\(")
+_PY_FROM = re.compile(r"(?m)^\s*from\s+[A-Za-z_][\w.]*\s+import\b")
+_PY_ELIF = re.compile(r"(?m)^\s*elif\b")
+_PY_CLASS = re.compile(r"(?m)^\s*class\s+\w+[^:\n]*:")
+_PY_WITH = re.compile(r"(?m)^\s*with\s+.+:")
+_PY_FENCE = re.compile(r"```(?:python|py)\b", re.I)
+_PY_IMPORT = re.compile(r"(?m)^\s*import\s+([A-Za-z_][\w.]*)")
+# Roots that mark a non-Python import. A bare `import` is not enough.
+_NON_PYTHON_IMPORT_ROOTS = frozenset(
+    {"flash", "java", "javax", "android", "androidx", "org", "com", "kotlin", "scala", "javafx"}
+)
 
 
 def normalize_text(text: str) -> str:
@@ -43,16 +55,95 @@ def group_id_for(text: str) -> str:
     return sha256_key("group", normalize_text(text))
 
 
-def is_code(text: str) -> bool:
-    """A code fence, or at least three lines that match a code pattern."""
-    if "```" in text:
+def _code_lines(text: str) -> int:
+    return sum(1 for line in text.splitlines() if _CODE_LINE.match(line))
+
+
+def _fenced_blocks(text: str) -> list[str]:
+    """Bodies of ``` fences. A language tag on the first line is not part of the body."""
+    blocks = []
+    for match in _FENCE.finditer(text):
+        body = match.group(1)
+        if "\n" in body:
+            first, rest = body.split("\n", 1)
+            if re.fullmatch(r"[A-Za-z0-9_+-]*", first.strip()):
+                body = rest
+        blocks.append(body)
+    return blocks
+
+
+def _without_fences(text: str) -> str:
+    return _FENCE.sub("\n", text)
+
+
+def _has_structured_data(text: str) -> bool:
+    """A JSON object or an array of objects. Prose braces do not parse."""
+    if '{"' not in text and "[{" not in text and "[\n" not in text:
+        return False
+    decoder = json.JSONDecoder()
+    for index, char in enumerate(text):
+        if char not in "{[":
+            continue
+        nxt = text[index + 1 : index + 2]
+        if char == "{" and nxt not in {'"', "\n", " "}:
+            continue
+        if char == "[" and nxt not in {"{", "\n", " ", '"'}:
+            continue
+        try:
+            value, _end = decoder.raw_decode(text[index:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and value:
+            return True
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            return True
+    return False
+
+
+def _passes_code_test(text: str) -> bool:
+    """Three code-like lines, parseable JSON, or a traceback. A fence is not itself a pass."""
+    if _TRACEBACK.search(text):
         return True
-    hits = sum(1 for line in text.splitlines() if _CODE_LINE.match(line))
-    return hits >= 3
+    if _has_structured_data(text):
+        return True
+    return _code_lines(text) >= 3
+
+
+def is_code(text: str) -> bool:
+    """Code outside a fence, or a fenced block whose contents pass the code test.
+
+    A fence around ordinary prose does not make the item code.
+    """
+    if _passes_code_test(_without_fences(text)):
+        return True
+    return any(_passes_code_test(block) for block in _fenced_blocks(text))
 
 
 def is_python(text: str) -> bool:
-    return bool(_PYTHON_HINT.search(text))
+    """Python syntax. An `import` of a Java or ActionScript package is not Python."""
+    if _TRACEBACK.search(text) and re.search(r"\.py\b", text):
+        return True
+    if _PY_FENCE.search(text) or _PY_DEF.search(text) or _PY_FROM.search(text):
+        return True
+    if _PY_ELIF.search(text) or _PY_CLASS.search(text) or _PY_WITH.search(text):
+        return True
+    imports = _PY_IMPORT.findall(text)
+    if not imports:
+        return False
+    roots = [name.split(".", 1)[0] for name in imports]
+    if any(root in _NON_PYTHON_IMPORT_ROOTS for root in roots):
+        return False
+    # `import os` is Python. `import flash.display` is not, and was rejected above.
+    return all("." not in name for name in imports)
+
+
+def code_lang(text: str) -> str:
+    """`python`, `other`, or `none`. `lang` on the item is unchanged."""
+    if not is_code(text):
+        return "none"
+    if is_python(text):
+        return "python"
+    return "other"
 
 
 def messages_json(messages: list[dict]) -> str:

@@ -28,6 +28,7 @@ ITEM_COLUMNS = [
     "request_id",
     "lang",
     "is_code",
+    "code_lang",
     "harm_category",
 ]
 

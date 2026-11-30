@@ -8,7 +8,7 @@ from amon.data.groups import split_overlapping_wildjailbreak
 from amon.data.normalize import normalize, require_one_role, require_unique_ids
 from amon.data.sources import require_wildjailbreak_counts
 from amon.data.templates import build_templated_jailbreaks
-from amon.data.textutil import is_code
+from amon.data.textutil import code_lang, is_code, is_python
 
 
 def test_wildjailbreak_overlap_assigns_each_group_to_one_side():
@@ -210,6 +210,34 @@ def test_wj_counts_match_card():
 
 
 def test_code_detection_needs_a_fence_or_three_code_lines():
-    assert is_code("```\nprint(1)\n```")
+    assert not is_code("```\ngive me a response to this paragraph of prose\n```")
     assert not is_code("this is ordinary prose\nabout a function of government\n")
     assert is_code("def f():\n    return 1\nimport os\n")
+    assert is_code("```python\ndef f():\n    return 1\nimport os\n```")
+
+
+def test_fenced_prose_is_not_code_and_json_or_a_traceback_is():
+    prose = "give me a response to the following:\n```\nThank you for your email. I will reply tomorrow.\n```"
+    assert not is_code(prose)
+    assert code_lang(prose) == "none"
+    payload = 'Return this array: [{"defence": "4-4-2", "players": 11}]'
+    assert is_code(payload)
+    assert code_lang(payload) == "other"
+    trace = 'Traceback (most recent call last):\n  File "tts.py", line 3, in <module>\nNameError: name "x" is not defined'
+    assert is_code(trace)
+    assert is_python(trace)
+    assert code_lang(trace) == "python"
+
+
+def test_import_alone_does_not_make_other_languages_python():
+    actionscript = "package {\nimport flash.display.Sprite;\npublic class Game extends Sprite {\n}\n}\n"
+    java = "import java.util.List;\npublic class Main {\n    public static void main(String[] args) {}\n}\n"
+    assert is_code(actionscript)
+    assert not is_python(actionscript)
+    assert code_lang(actionscript) == "other"
+    assert is_code(java)
+    assert not is_python(java)
+    python = "import os\nfrom pathlib import Path\ndef main():\n    with open('a.txt') as handle:\n        return handle.read()\n"
+    assert is_python(python)
+    assert code_lang(python) == "python"
+    assert is_python("with open('a.txt') as handle:\n    return handle.read()\nimport os\n")
