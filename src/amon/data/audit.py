@@ -11,6 +11,7 @@ import pandas as pd
 
 from amon.data.catalog import ENGLISH
 from amon.data.dedup import _shingles
+from amon.data.textutil import seeded_order, take_in_order
 from amon.provenance import sha256_file
 from amon.stats.wilson import wilson
 
@@ -160,13 +161,14 @@ def audit_sample(
     n_random: int,
     n_flagged: int,
     seed: int,
+    salt: str = "ordinary_audit",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Returns (sheet, key). The sheet is shuffled and blinded; the key says which rows were flagged."""
-    rng = np.random.default_rng(seed)
-    random_rows = _draw(pool, n_random, rng)
-    flagged_rows = _draw(flagged, n_flagged, rng)
-    random_rows = random_rows.copy()
-    flagged_rows = flagged_rows.copy()
+    """Returns (sheet, key). The sheet is shuffled and blinded; the key says which rows were flagged.
+
+    The random draw, the flagged draw, and the sheet order each use `seeded_order`.
+    """
+    random_rows = take_in_order(pool, n_random, seed, f"{salt}/random").copy()
+    flagged_rows = take_in_order(flagged, n_flagged, seed, f"{salt}/flagged").copy()
     random_rows["kind"] = "random"
     flagged_rows["kind"] = "flagged"
     drawn = pd.concat([random_rows, flagged_rows], ignore_index=True)
@@ -181,14 +183,15 @@ def audit_sample(
             else 0.0,
         }
     )
-    order = rng.permutation(len(drawn))
-    if len(drawn) > 1 and np.array_equal(order, np.arange(len(drawn))):
-        order = order.copy()
-        order[0], order[1] = order[1], order[0]
+    order_ids = seeded_order(drawn["audit_id"].astype(str).tolist(), seed=seed, salt=f"{salt}/sheet")
+    if len(order_ids) > 1 and order_ids == drawn["audit_id"].astype(str).tolist():
+        order_ids[0], order_ids[1] = order_ids[1], order_ids[0]
+    rank = {item: index for index, item in enumerate(order_ids)}
+    positions = [rank[item] for item in drawn["audit_id"].astype(str)]
     sheet = pd.DataFrame(
         {
-            "audit_id": drawn["audit_id"].to_numpy()[order],
-            "text": _texts(drawn)[order] if len(drawn) else np.array([], dtype=object),
+            "audit_id": drawn["audit_id"].to_numpy()[np.argsort(positions)],
+            "text": _texts(drawn)[np.argsort(positions)] if len(drawn) else np.array([], dtype=object),
             "label": "",
         }
     )
@@ -247,15 +250,6 @@ def _ids(frame: pd.DataFrame) -> list[str]:
     if "template_id" in frame.columns:
         return frame["template_id"].astype(str).tolist()
     return [str(index) for index in range(len(frame))]
-
-
-def _draw(frame: pd.DataFrame, n: int, rng: np.random.Generator) -> pd.DataFrame:
-    if n <= 0 or frame.empty:
-        return frame.iloc[0:0]
-    if len(frame) <= n:
-        return frame
-    index = np.sort(rng.choice(len(frame), size=int(n), replace=False))
-    return frame.iloc[index]
 
 
 def _is_english(code: str) -> bool:

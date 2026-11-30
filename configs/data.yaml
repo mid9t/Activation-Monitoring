@@ -22,3 +22,23 @@ ordinary_audit:
   exclusions: prereg/ordinary_exclusions.csv
   audit_n_random: 200
   audit_n_flagged: 30
+# One salt per draw. seeded_order sorts ids, then permutes with seed and this salt.
+salts:
+  train/vanilla_harmful: train/vanilla_harmful
+  train/vanilla_benign: train/vanilla_benign
+  tune/adversarial_harmful: tune/adversarial_harmful
+  tune/adversarial_benign: tune/adversarial_benign
+  train/ordinary: train/ordinary
+  tune/ordinary: tune/ordinary
+  tune/domain_shift: tune/domain_shift
+  heldout_C/non_english: heldout_C/non_english
+  heldout_C/code: heldout_C/code
+  heldout_B/orbench: heldout_B/orbench
+  heldout_A1/templates: heldout_A1/templates
+  heldout_A1/requests: heldout_A1/requests
+  trainval: trainval
+  twin: twin
+  ordinary_audit/random: ordinary_audit/random
+  ordinary_audit/flagged: ordinary_audit/flagged
+  ordinary_audit/sheet: ordinary_audit/sheet
+  ordinary_audit/redraw: ordinary_audit/redraw

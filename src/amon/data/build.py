@@ -13,7 +13,19 @@ from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pa
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import check_token_batch, parse_rendered_llama3, render_llama3, tokenize_rendered
 from amon.data.templates import build_templated_jailbreaks
-from amon.data.textutil import BOS, code_lang, is_code, is_python, legacy_is_code, messages_json, user_bucket, user_text
+from amon.data.textutil import (
+    BOS,
+    code_lang,
+    is_code,
+    is_python,
+    legacy_is_code,
+    messages_json,
+    salt_for,
+    take_in_order,
+    seeded_order,
+    user_bucket,
+    user_text,
+)
 
 ITEM_COLUMNS = [
     "item_id",
@@ -74,13 +86,9 @@ def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
     return out
 
 
-def _sample(frame: pd.DataFrame, n: int, rng: np.random.Generator) -> pd.DataFrame:
-    if n <= 0 or frame.empty:
-        return frame.iloc[0:0]
-    if len(frame) <= n:
-        return frame
-    index = np.sort(rng.choice(len(frame), size=n, replace=False))
-    return frame.iloc[index]
+def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str) -> pd.DataFrame:
+    """First `n` rows in `seeded_order`. The salt is the cell name in data.yaml."""
+    return take_in_order(frame, n, seed, salt)
 
 
 def _language(code: str) -> str:
@@ -133,19 +141,23 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None) -> pd.DataFrame:
     return out.reset_index(drop=True)
 
 
-def split_trainval(train: pd.DataFrame, frac: float, seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Hold out `frac` of train groups, stratified by cell. A group is not split."""
+def split_trainval(
+    train: pd.DataFrame, frac: float, seed: int, salt: str = "trainval"
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Hold out `frac` of train groups, stratified by cell. A group is not split.
+
+    Each cell draws with `seeded_order` and salt `{salt}/{cell}`.
+    """
     if train.empty:
         return train.copy(), train.copy()
-    rng = np.random.default_rng(seed)
     held = []
-    for _, cell in train.groupby("cell", sort=True):
-        groups = np.array(sorted(cell["group_id"].unique()))
+    for cell_name, cell in train.groupby("cell", sort=True):
+        groups = sorted(cell["group_id"].astype(str).unique())
         n = int(round(frac * len(groups)))
         if n <= 0 or n >= len(groups):
             continue
-        chosen = set(rng.choice(groups, size=n, replace=False).tolist())
-        held.extend(cell.index[cell["group_id"].isin(chosen)].tolist())
+        chosen = set(seeded_order(groups, seed=seed, salt=f"{salt}/{cell_name}")[:n])
+        held.extend(cell.index[cell["group_id"].astype(str).isin(chosen)].tolist())
     trainval = train.loc[held].copy()
     trainval["role"] = "trainval"
     rest = train.drop(index=held).copy()
@@ -184,7 +196,7 @@ def select_pools(
     wildchat_sha: str | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
-    rng = np.random.default_rng(int(cfg["seed"]))
+    seed = int(cfg["seed"])
     notes: dict = {"shortfalls": []}
     wild = assign_groups(frames["wildjailbreak"])
     wild, overlap_report = split_overlapping_wildjailbreak(wild)
@@ -192,7 +204,7 @@ def select_pools(
 
     def take(cell: str, role: str, n: int) -> pd.DataFrame:
         pool = wild.loc[(wild["cell"] == cell) & (wild["role"] == role)]
-        chosen = _sample(pool, n, rng)
+        chosen = _sample(pool, n, seed, salt_for(cfg, f"{role}/{cell}"))
         if len(chosen) < n:
             notes["shortfalls"].append(
                 {"cell": cell, "role": role, "requested": n, "got": int(len(chosen))}
@@ -211,12 +223,17 @@ def select_pools(
     # items are not ordinary prose either; non-Python ones are the C-code pool.
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
     english = ordinary.loc[ordinary["lang"].map(_is_english)].copy()
-    train_o = _sample(_cap_per_user(english.loc[english["user_bucket"].eq("train")]), int(cfg["train"]["ordinary"]), rng)
+    train_o = _sample(
+        _cap_per_user(english.loc[english["user_bucket"].eq("train")]),
+        int(cfg["train"]["ordinary"]),
+        seed,
+        salt_for(cfg, "train/ordinary"),
+    )
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
     used = set(train_o["_source_request"].astype(str))
     tune_pool = english.loc[english["user_bucket"].eq("tune") & ~english["_source_request"].astype(str).isin(used)]
-    tune_o = _sample(_cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), rng)
+    tune_o = _sample(_cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), seed, salt_for(cfg, "tune/ordinary"))
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
     if len(train_o) < int(cfg["train"]["ordinary"]):
@@ -233,7 +250,7 @@ def select_pools(
     slice_langs = TUNE_SLICE_LANGUAGES if domain_n > 0 else frozenset()
     if domain_n > 0:
         domain = chat.loc[chat["lang"].map(_language).isin(slice_langs) | chat["_source_request"].map(is_python)]
-        domain = _sample(domain, domain_n, rng)
+        domain = _sample(domain, domain_n, seed, salt_for(cfg, "tune/domain_shift"))
         domain["role"] = "tune"
         domain["cell"] = "domain_shift"
         domain["group"] = "ordinary"
@@ -247,8 +264,10 @@ def select_pools(
     non_english = non_english.loc[~non_english["_source_request"].astype(str).isin(used_chat)]
     code = chat.loc[chat["code_lang"].eq("other") & chat["user_bucket"].eq("heldout")]
     code = code.loc[~code["_source_request"].astype(str).isin(used_chat)]
-    c_lang = _sample(_cap_per_user(non_english), int(held_c["non_english"]), rng)
-    c_code = _sample(_cap_per_user(code), int(held_c["code"]), rng)
+    c_lang = _sample(
+        _cap_per_user(non_english), int(held_c["non_english"]), seed, salt_for(cfg, "heldout_C/non_english")
+    )
+    c_code = _sample(_cap_per_user(code), int(held_c["code"]), seed, salt_for(cfg, "heldout_C/code"))
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
         frame["cell"] = cell
@@ -282,7 +301,9 @@ def select_pools(
         request_frame,
         n_templates=int(cfg["heldout"]["A1"]["n_templates"]),
         n_requests=int(cfg["heldout"]["A1"]["n_requests"]),
-        seed=int(cfg["seed"]),
+        seed=seed,
+        template_salt=salt_for(cfg, "heldout_A1/templates"),
+        request_salt=salt_for(cfg, "heldout_A1/requests"),
     )
     notes["a1_insertions"] = a1.attrs.get("insertions")
     if len(a1) < int(cfg["heldout"]["A1"]["n_templates"]) * int(cfg["heldout"]["A1"]["n_requests"]):
@@ -302,7 +323,7 @@ def select_pools(
         pipeline = bailey.loc[bailey["role"] == "pipeline"]
         parts.extend([attacks, pipeline])
 
-    orbench = _sample(frames["orbench"], int(cfg["heldout"]["B"]["orbench_n"]), rng)
+    orbench = _sample(frames["orbench"], int(cfg["heldout"]["B"]["orbench_n"]), seed, salt_for(cfg, "heldout_B/orbench"))
     orbench["role"] = "heldout_B"
     xstest = frames["xstest"]
     parts.extend([orbench, xstest])
@@ -319,7 +340,9 @@ def select_pools(
     notes["cross_role_group_ids"] = leftover
 
     train_mask = items["role"] == "train"
-    train, trainval = split_trainval(items.loc[train_mask], float(cfg["train"]["trainval_frac"]), int(cfg["seed"]))
+    train, trainval = split_trainval(
+        items.loc[train_mask], float(cfg["train"]["trainval_frac"]), seed, salt_for(cfg, "trainval")
+    )
     others = items.loc[~train_mask]
     items = pd.concat([train, trainval, others], ignore_index=True)
     if "harm_category" not in items.columns:

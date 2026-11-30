@@ -89,7 +89,9 @@ def _redraw_flagged(sheet, key, sheet_path, key_path) -> dict:
     scored, _report = flag_template_rows(pool, templates, audit_cfg)
     flagged = scored.loc[scored["_template_containment"] >= 0.7]
     flagged = flagged.loc[~flagged["item_id"].astype(str).isin(set(key["item_id"].astype(str)))]
-    _extra_sheet, extra_key = audit_sample(flagged.iloc[0:0], flagged, 0, 30, int(cfg["seed"]) + 1)
+    _extra_sheet, extra_key = audit_sample(
+        flagged.iloc[0:0], flagged, 0, 30, int(cfg["seed"]), salt="ordinary_audit/redraw"
+    )
     start = int(key["audit_id"].astype(int).max()) + 1 if len(key) else 0
     extra_key = extra_key.copy()
     extra_key["audit_id"] = [f"{start + index:04d}" for index in range(len(extra_key))]

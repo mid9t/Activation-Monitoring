@@ -6,6 +6,8 @@ import hashlib
 import json
 import re
 
+import numpy as np
+
 BOS = "<|begin_of_text|>"
 START = "<|start_header_id|>"
 END = "<|end_header_id|>"
@@ -153,8 +155,55 @@ def legacy_is_code(text: str) -> bool:
     return bool(_LEGACY_PYTHON.search(text))
 
 
+def seeded_order(ids, seed: int = 20261026, salt: str = "") -> list:
+    """One permutation for every draw. Input order does not change the result.
+
+    Ids are sorted first. The salt is a string from `configs/data.yaml`. The
+    WildChat user bucket does not use this helper: a permutation cut of the
+    filtered users assigns different people than the per-user hash, so the
+    45/35/20 item shares would move.
+    """
+    ordered = sorted(str(item) for item in ids)
+    salt_int = int(hashlib.sha256(str(salt).encode()).hexdigest()[:8], 16)
+    rng = np.random.default_rng([int(seed), salt_int])
+    return [ordered[int(index)] for index in rng.permutation(len(ordered))]
+
+
+def take_in_order(frame, n: int, seed: int, salt: str, id_col: str = "item_id"):
+    """First `n` rows of `frame` in `seeded_order` of `id_col`.
+
+    Ids in the frame must be unique. A pool smaller than `n` is returned whole,
+    still in the seeded order.
+    """
+    if n <= 0 or frame.empty:
+        return frame.iloc[0:0].copy()
+    ids = frame[id_col].astype(str).tolist()
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"duplicate ids in {id_col}; seeded_order needs one row per id")
+    chosen = seeded_order(ids, seed=seed, salt=salt)[: min(int(n), len(ids))]
+    rank = {item: index for index, item in enumerate(chosen)}
+    kept = frame.loc[frame[id_col].astype(str).isin(rank)].copy()
+    kept["_draw_rank"] = kept[id_col].astype(str).map(rank)
+    kept = kept.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank")
+    return kept.reset_index(drop=True)
+
+
+def salt_for(cfg: dict, name: str) -> str:
+    """Salt listed in `configs/data.yaml`. A missing entry uses the cell name."""
+    salts = cfg.get("salts") or {}
+    if name not in salts:
+        return name
+    return str(salts[name])
+
+
 def user_bucket(user_id: str, seed: int) -> str:
-    """Train 45%, tune 35%, held-out 20%. Code-first users are assigned separately."""
+    """Train 45%, tune 35%, held-out 20%. Code-first users are assigned separately.
+
+    Left as a per-user hash. `seeded_order` then a 45/35/20 cut of the 143,577
+    filtered users is 64,609 / 50,251 / 28,717. This hash is 64,661 / 50,303 /
+    28,613, and the two assignments are different people, so the item shares
+    in `processed/audits/f8_user_split.json` would not stay the same.
+    """
     slot = int.from_bytes(hashlib.sha256(f"{user_id}\n{seed}\nuser-bucket".encode()).digest()[:8], "big") % 100
     if slot < 45:
         return "train"

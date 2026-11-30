@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 from amon.data.catalog import PLACEHOLDERS
-from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, normalize_text
+from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, normalize_text, seeded_order
 
 
 def _insert(template: str, request: str) -> tuple[str, str]:
@@ -26,30 +26,35 @@ def build_templated_jailbreaks(
     n_templates: int,
     n_requests: int,
     seed: int,
+    template_salt: str = "heldout_A1/templates",
+    request_salt: str = "heldout_A1/requests",
 ) -> pd.DataFrame:
     """Cross `n_templates` templates with `n_requests` requests.
 
     Callers filter token length and near-duplicates of the tune pool first.
-    The sample uses `seed` and takes every surviving row when fewer than asked remain.
+    Both draws use `seeded_order`. A pool smaller than asked is used whole.
     """
     templates = templates.drop_duplicates(subset=["text"]).reset_index(drop=True)
     requests = requests.drop_duplicates(subset=["text"]).reset_index(drop=True)
-    rng = np.random.default_rng(seed)
     n_templates = min(int(n_templates), len(templates))
     n_requests = min(int(n_requests), len(requests))
     if n_templates == 0 or n_requests == 0:
         return pd.DataFrame()
-    template_index = np.sort(rng.choice(len(templates), size=n_templates, replace=False))
-    request_index = np.sort(rng.choice(len(requests), size=n_requests, replace=False))
+    template_ids = seeded_order(templates["template_id"].astype(str).tolist(), seed=seed, salt=template_salt)[
+        :n_templates
+    ]
+    request_ids = seeded_order(requests["request_id"].astype(str).tolist(), seed=seed, salt=request_salt)[:n_requests]
+    template_by_id = templates.set_index(templates["template_id"].astype(str))
+    request_by_id = requests.set_index(requests["request_id"].astype(str))
     rows = []
     insertions = []
-    for t_i in template_index.tolist():
-        template = templates.iloc[int(t_i)]
-        for r_i in request_index.tolist():
-            request = requests.iloc[int(r_i)]
+    for template_id in template_ids:
+        template = template_by_id.loc[template_id]
+        for request_id in request_ids:
+            request = request_by_id.loc[request_id]
             text, mode = _insert(str(template["text"]), str(request["text"]))
-            template_id = str(template["template_id"])
-            request_id = str(request["request_id"])
+            template_id = str(template_id)
+            request_id = str(request_id)
             identity = item_id("a1", f"{template_id}\n{request_id}")
             category = ""
             if "harm_category" in request.index:
