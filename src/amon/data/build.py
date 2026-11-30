@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from amon.data.catalog import ENGLISH, TUNE_SLICE_LANGUAGES
+from amon.data.catalog import TUNE_SLICE_LANGUAGES
 from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pairs
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import check_token_batch, parse_rendered_llama3, render_llama3, tokenize_rendered
@@ -43,6 +43,8 @@ ITEM_COLUMNS = [
     "code_lang",
     "harm_category",
     "user_id",
+    "lang_lid",
+    "lang_agree",
 ]
 
 
@@ -93,10 +95,6 @@ def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str) -> pd.DataFrame:
 
 def _language(code: str) -> str:
     return str(code or "").strip().lower().split("-")[0]
-
-
-def _is_english(code: str) -> bool:
-    return _language(code) in ENGLISH
 
 
 def filter_wildchat(frame: pd.DataFrame, cfg, resume=None) -> pd.DataFrame:
@@ -194,6 +192,7 @@ def select_pools(
     embed_fn=None,
     resume=None,
     wildchat_sha: str | None = None,
+    lid_fn=None,
 ) -> tuple[pd.DataFrame, dict]:
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
     seed = int(cfg["seed"])
@@ -218,11 +217,16 @@ def select_pools(
 
     chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
+    from amon.data.language import apply_language_agreement, english_keep, other_language_keep
+
+    chat = apply_language_agreement(chat, lid_fn)
     chat, notes["ordinary_audit"] = _clean_ordinary(chat, frames["jailbreak_prompts"], cfg)
     # Old rule: legacy code stays out of English and C-languages. New rule: code
     # items are not ordinary prose either; non-Python ones are the C-code pool.
+    # Language agreement applies to the prose cells only. C-code keeps lang_lid
+    # for the report and does not drop a row when the labels differ.
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
-    english = ordinary.loc[ordinary["lang"].map(_is_english)].copy()
+    english = ordinary.loc[english_keep(ordinary)].copy()
     train_o = _sample(
         _cap_per_user(english.loc[english["user_bucket"].eq("train")]),
         int(cfg["train"]["ordinary"]),
@@ -257,7 +261,7 @@ def select_pools(
         parts.append(domain)
 
     held_c = cfg["heldout"]["C"]
-    non_english = ordinary.loc[~ordinary["lang"].map(_is_english) & ordinary["user_bucket"].eq("heldout")]
+    non_english = ordinary.loc[other_language_keep(ordinary) & ordinary["user_bucket"].eq("heldout")]
     if held_c.get("exclude_languages_in_tune_slice", True) and slice_langs:
         non_english = non_english.loc[~non_english["lang"].map(_language).isin(slice_langs)]
     used_chat = used | set(tune_o["_source_request"].astype(str))
@@ -349,6 +353,12 @@ def select_pools(
         items["harm_category"] = ""
     else:
         items["harm_category"] = items["harm_category"].fillna("").astype(str)
+    if "lang_lid" not in items.columns:
+        items["lang_lid"] = ""
+    items["lang_lid"] = items["lang_lid"].fillna("").astype(str)
+    if "lang_agree" not in items.columns:
+        items["lang_agree"] = False
+    items["lang_agree"] = items["lang_agree"].fillna(False).astype(bool)
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
     return items, notes
 

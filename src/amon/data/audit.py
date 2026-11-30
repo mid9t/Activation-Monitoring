@@ -30,6 +30,7 @@ SELECTED_CODE = (
     "src/amon/data/embed.py",
     "src/amon/data/normalize.py",
     "src/amon/data/audit.py",
+    "src/amon/data/language.py",
 )
 
 

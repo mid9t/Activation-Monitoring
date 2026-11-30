@@ -141,12 +141,19 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore):
             resume_name="dedup_embed",
         )
 
+    def lid_fn(texts):
+        from amon.data.language import predict_lid
+
+        path = root / models["language_id"]["file"]
+        return predict_lid(texts, path)
+
     items, notes = select_pools(
         frames,
         data_cfg,
         embed_fn=embed_fn,
         resume=resume,
         wildchat_sha=resume.frame_sha("normalized_wildchat"),
+        lid_fn=lid_fn,
     )
     resume.save_selected(items, notes, selected_fp)
     print(f"saved selected items: {len(items)}", flush=True)

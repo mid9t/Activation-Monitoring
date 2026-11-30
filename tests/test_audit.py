@@ -158,6 +158,48 @@ def test_trainval_split_by_user():
     assert not bool(assigned.loc[assigned["item_id"].eq("f"), "is_code"].iloc[0])
 
 
+def test_language_rule_applied():
+    cfg = _cfg()
+    train_user = _user_for("train", cfg["seed"], "lang-train")
+    held_user = _user_for("heldout", cfg["seed"], "lang-held")
+    code = "function f() {\n  return 1;\n}\nconst x = 1;\n"
+
+    def lids(texts):
+        labels = []
+        for text in texts:
+            if text.startswith("EN"):
+                labels.append("en")
+            elif text.startswith("FR"):
+                labels.append("fr")
+            elif "function" in text:
+                labels.append("zh")
+            else:
+                labels.append("de")
+        return labels
+
+    rows = [
+        _row("en-ok", "EN " + _words("alpha", 12), "English", False, train_user),
+        _row("en-bad", "BAD " + _words("beta", 12), "English", False, train_user),
+        _row("fr-ok", "FR " + _words("gamma", 12), "French", False, held_user),
+        _row("fr-bad", "BAD " + _words("delta", 12), "French", False, held_user),
+        _row("code-bad", code, "English", True, "lang-coder"),
+    ]
+    items, _notes = select_pools(_frames(pd.DataFrame(rows), _template()), cfg, embed_fn=None, lid_fn=lids)
+    kept = set(items["item_id"])
+    assert "en-ok" in kept
+    assert "en-bad" not in kept
+    assert "fr-ok" in kept
+    assert "fr-bad" not in kept
+    assert "code-bad" in kept
+    code_row = items.loc[items["item_id"].eq("code-bad")].iloc[0]
+    assert code_row["cell"] == "code"
+    assert code_row["role"] == "heldout_C"
+    assert bool(code_row["lang_agree"]) is False
+    assert items.loc[items["item_id"].eq("en-ok"), "lang_lid"].iloc[0] == "en"
+    assert bool(items.loc[items["item_id"].eq("en-ok"), "lang_agree"].iloc[0]) is True
+    assert items.loc[items["item_id"].eq("fr-ok"), "cell"].iloc[0] == "non_english"
+
+
 def test_exclusions_drop_ids_and_missing_file_is_noop(tmp_path):
     pool = pd.DataFrame({"item_id": ["a", "b"], "_source_request": ["one", "two"]})
     same, dropped = apply_exclusions(pool, tmp_path / "missing.csv")
@@ -220,6 +262,7 @@ def _row(item_id, text, lang, code, user_id=""):
         "template_id": "",
         "request_id": "",
         "lang": lang,
+        "lang_lid": lang,
         "is_code": code,
         "code_lang": "none",
         "harm_category": "",
