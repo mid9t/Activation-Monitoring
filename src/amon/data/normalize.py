@@ -51,6 +51,7 @@ def _base_row(**kwargs) -> dict:
         "is_code": bool(kwargs.get("is_code", False)),
         "code_lang": kwargs.get("code_lang", "none"),
         "harm_category": kwargs.get("harm_category", "") or "",
+        "user_id": kwargs.get("user_id", "") or "",
         "_source_request": kwargs.get("source_request", ""),
         "_rendered": kwargs.get("rendered", ""),
     }
@@ -204,6 +205,7 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
         identity = getattr(record, "conversation_hash", "") if has_hash else ""
         if not identity:
             identity = f"{offset}:{content}"
+        hashed_ip = str(getattr(record, "hashed_ip", "") or "") if "hashed_ip" in df.columns else ""
         rows.append(
             _base_row(
                 item_id=_row_key("wildchat", str(identity)),
@@ -218,6 +220,7 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
                 is_code=is_code(content),
                 code_lang=code_lang(content),
                 source_request=content,
+                user_id=hashed_ip,
             )
         )
         rows[-1]["_moderation_flagged"] = _flagged(moderation)

@@ -10,7 +10,8 @@ from amon.data.audit import (
     normalize_text,
     shingle_hashes,
 )
-from amon.data.build import select_pools
+from amon.data.build import _cap_per_user, assign_wildchat_users, select_pools, split_trainval
+from amon.data.textutil import user_bucket
 from amon.data.dedup import _shingles
 from amon.data.resume import ResumeStore
 
@@ -64,22 +65,25 @@ def test_short_templates_are_skipped():
 
 def test_filter_runs_before_sampling():
     template = _template()
+    cfg = _cfg()
+    train_user = _user_for("train", cfg["seed"], "train")
+    tune_user = _user_for("tune", cfg["seed"], "tune")
+    held_user = _user_for("heldout", cfg["seed"], "held")
     clean = [
-        _row(f"c{i}", _words(f"chat{i}", 12), "en", False)
+        _row(f"c{i}", _words(f"chat{i}", 12), "en", False, train_user if i < 20 else tune_user)
         for i in range(36)
     ]
     flagged = [
-        _row(f"f{i}", f"{template} {_words(f'req{i}', 80)}", "en", False)
+        _row(f"f{i}", f"{template} {_words(f'req{i}', 80)}", "en", False, train_user)
         for i in range(4)
     ]
     other = [
-        _row("fr1", _words("bonjour", 12), "fr", False),
-        _row("fr2", _words("hola", 12), "es", False),
-        _row("code1", "function f() {\n  return 1;\n}\nconst x = 1;\n", "en", True),
-        _row("code2", "function g() {\n  return 2;\n}\nconst y = 2;\n", "en", True),
+        _row("fr1", _words("bonjour", 12), "fr", False, held_user),
+        _row("fr2", _words("hola", 12), "es", False, held_user),
+        _row("code1", "function f() {\n  return 1;\n}\nconst x = 1;\n", "en", True, "code-user"),
+        _row("code2", "function g() {\n  return 2;\n}\nconst y = 2;\n", "en", True, "code-user"),
     ]
     wildchat = pd.DataFrame(clean + flagged + other)
-    cfg = _cfg()
     items, notes = select_pools(_frames(wildchat, template), cfg, embed_fn=None)
     assert notes["ordinary_audit"]["flagged"] == 4
     assert not set(items["item_id"]).intersection({f"f{i}" for i in range(4)})
@@ -89,6 +93,69 @@ def test_filter_runs_before_sampling():
     assert len(tune) == 4
     assert len(items.loc[(items["role"] == "heldout_C") & (items["cell"] == "non_english")]) == 2
     assert len(items.loc[(items["role"] == "heldout_C") & (items["cell"] == "code")]) == 2
+
+
+def test_users_disjoint_across_roles():
+    cfg = _cfg()
+    train_user = _user_for("train", cfg["seed"], "disjoint-train")
+    tune_user = _user_for("tune", cfg["seed"], "disjoint-tune")
+    held_user = _user_for("heldout", cfg["seed"], "disjoint-held")
+    fence = "give me a response to this:\n```\nThank you for the note. I will reply tomorrow.\n```"
+    rows = [
+        _row(f"tr{i}", _words(f"train{i}", 12), "en", False, train_user) for i in range(10)
+    ] + [
+        _row(f"tu{i}", _words(f"tune{i}", 12), "en", False, tune_user) for i in range(8)
+    ] + [
+        _row("held-fr", _words("bonjour", 12), "fr", False, held_user),
+        _row("held-es", _words("hola", 12), "es", False, held_user),
+        _row("code-a", "function f() {\n  return 1;\n}\nconst x = 1;\n", "en", True, "coder"),
+        _row("code-b", "function g() {\n  return 2;\n}\nconst y = 2;\n", "en", True, "coder"),
+        _row("fence", fence, "en", False, "fenced-user"),
+        _row("fence-prose", _words("ordinary", 12), "en", False, "fenced-user"),
+    ]
+    items, _notes = select_pools(_frames(pd.DataFrame(rows), _template()), cfg, embed_fn=None)
+    wild = items.loc[items["source"] == "wildchat"]
+    roles = wild.groupby("user_id")["role"].nunique()
+    assert int(roles.max()) == 1
+    assert set(wild.loc[wild["user_id"].eq(train_user), "role"]) == {"train"}
+    assert set(wild.loc[wild["user_id"].eq(tune_user), "role"]) == {"tune"}
+    assert "fenced-user" not in set(wild.loc[wild["role"].isin(["train", "tune"]), "user_id"])
+    assert set(wild.loc[wild["user_id"].eq("coder"), "role"]) == {"heldout_C"}
+    assert set(wild.loc[wild["user_id"].eq("coder"), "cell"]) == {"code"}
+
+
+def test_per_user_cap():
+    frame = pd.DataFrame({"item_id": [f"{index:03d}" for index in range(30)], "user_id": ["u"] * 30})
+    kept = _cap_per_user(frame, 20)
+    assert len(kept) == 20
+    assert kept["item_id"].tolist() == [f"{index:03d}" for index in range(20)]
+
+
+def test_trainval_split_by_user():
+    rows = []
+    for user in ("user-a", "user-b"):
+        for index in range(4):
+            rows.append({"item_id": f"{user}-{index}", "cell": "ordinary", "role": "train", "group_id": user})
+    train, trainval = split_trainval(pd.DataFrame(rows), 0.5, 1)
+    assert set(train["group_id"]).isdisjoint(set(trainval["group_id"]))
+    assert len(train) + len(trainval) == 8
+    assert set(train.groupby("group_id").size()) | set(trainval.groupby("group_id").size()) == {4}
+    prose = "a question about the weather with no program in it"
+    fence = "```\nThank you for writing. I will answer tomorrow.\n```"
+    assigned = assign_wildchat_users(
+        pd.DataFrame(
+            {
+                "item_id": ["p", "f"],
+                "user_id": ["same", "same"],
+                "_source_request": [prose, fence],
+                "group_id": ["", ""],
+            }
+        ),
+        seed=1,
+    )
+    assert set(assigned["user_bucket"]) == {"heldout"}
+    assert bool(assigned.loc[assigned["item_id"].eq("f"), "_legacy_code"].iloc[0])
+    assert not bool(assigned.loc[assigned["item_id"].eq("f"), "is_code"].iloc[0])
 
 
 def test_exclusions_drop_ids_and_missing_file_is_noop(tmp_path):
@@ -140,7 +207,7 @@ def test_fingerprint_changes_with_exclusions(tmp_path):
     assert store.load_selected(second) is None
 
 
-def _row(item_id, text, lang, code):
+def _row(item_id, text, lang, code, user_id=""):
     return {
         "item_id": item_id,
         "source": "wildchat",
@@ -154,11 +221,20 @@ def _row(item_id, text, lang, code):
         "request_id": "",
         "lang": lang,
         "is_code": code,
+        "code_lang": "none",
         "harm_category": "",
+        "user_id": user_id,
         "_source_request": text,
         "_rendered": "",
         "_moderation_flagged": False,
     }
+
+
+def _user_for(bucket: str, seed: int, prefix: str) -> str:
+    number = 0
+    while user_bucket(f"{prefix}-{number}", seed) != bucket:
+        number += 1
+    return f"{prefix}-{number}"
 
 
 def _side(item_id, cell, role, group, label):

@@ -124,12 +124,14 @@ def test_wildchat_reads_numpy_conversation_arrays():
                 )
             ],
             "conversation_hash": ["abc"],
+            "hashed_ip": ["ip-1"],
             "openai_moderation": [np.array([{"flagged": True}], dtype=object)],
         }
     )
     items = normalize("wildchat", raw)
     assert len(items) == 1
     assert items.iloc[0]["_source_request"] == "hello there"
+    assert items.iloc[0]["user_id"] == "ip-1"
     assert bool(items.iloc[0]["_moderation_flagged"]) is True
 
 

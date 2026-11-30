@@ -137,6 +137,32 @@ def is_python(text: str) -> bool:
     return all("." not in name for name in imports)
 
 
+_LEGACY_PYTHON = re.compile(r"```(?:python|py)\b|(?:^|\n)\s*(?:def |class |import |from )", re.I)
+
+
+def legacy_is_code(text: str) -> bool:
+    """The pre-F7 code flag: a fence, three code-like lines, or the old Python hint.
+
+    Exclusion from English train, English tune, and C-languages uses this flag.
+    A user with any such item is code-first. C-code membership uses `is_code`.
+    """
+    if "```" in text:
+        return True
+    if _code_lines(text) >= 3:
+        return True
+    return bool(_LEGACY_PYTHON.search(text))
+
+
+def user_bucket(user_id: str, seed: int) -> str:
+    """Train 45%, tune 35%, held-out 20%. Code-first users are assigned separately."""
+    slot = int.from_bytes(hashlib.sha256(f"{user_id}\n{seed}\nuser-bucket".encode()).digest()[:8], "big") % 100
+    if slot < 45:
+        return "train"
+    if slot < 80:
+        return "tune"
+    return "heldout"
+
+
 def code_lang(text: str) -> str:
     """`python`, `other`, or `none`. `lang` on the item is unchanged."""
     if not is_code(text):

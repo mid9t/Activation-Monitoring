@@ -13,7 +13,7 @@ from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pa
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import check_token_batch, parse_rendered_llama3, render_llama3, tokenize_rendered
 from amon.data.templates import build_templated_jailbreaks
-from amon.data.textutil import BOS, is_code, is_python, messages_json, user_text
+from amon.data.textutil import BOS, code_lang, is_code, is_python, legacy_is_code, messages_json, user_bucket, user_text
 
 ITEM_COLUMNS = [
     "item_id",
@@ -30,6 +30,7 @@ ITEM_COLUMNS = [
     "is_code",
     "code_lang",
     "harm_category",
+    "user_id",
 ]
 
 
@@ -37,6 +38,40 @@ def _cfg(cfg, key, default=None):
     if isinstance(cfg, dict):
         return cfg[key] if default is None and key in cfg else cfg.get(key, default)
     return getattr(cfg, key, default)
+
+
+def _cap_per_user(frame: pd.DataFrame, cap: int = 20) -> pd.DataFrame:
+    """Keep at most `cap` items from each user, the lowest item ids first."""
+    if frame.empty or cap <= 0 or "user_id" not in frame.columns:
+        return frame
+    ordered = frame.sort_values("item_id", kind="mergesort")
+    return ordered.groupby("user_id", sort=False, dropna=False).head(cap)
+
+
+def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
+    """Bucket WildChat by user before any draw.
+
+    The new code rule sets `is_code` and `code_lang` (C-code membership).
+    The pre-F7 rule sets `_legacy_code`: those items stay out of English
+    train, English tune, and C-languages, and any user who has one is held out.
+    """
+    out = frame.copy()
+    if "user_id" not in out.columns:
+        out["user_id"] = ""
+    users = out["user_id"].fillna("").astype(str).str.strip()
+    if "_hashed_ip" in out.columns:
+        hashed = out["_hashed_ip"].fillna("").astype(str).str.strip()
+        users = users.where(users.ne(""), hashed)
+    users = users.where(users.ne(""), out["item_id"].astype(str))
+    out["user_id"] = users
+    text = out["_source_request"].fillna("").astype(str) if "_source_request" in out.columns else pd.Series("", index=out.index)
+    out["_legacy_code"] = text.map(legacy_is_code)
+    out["is_code"] = text.map(is_code)
+    out["code_lang"] = text.map(code_lang)
+    code_users = set(out.loc[out["_legacy_code"].astype(bool), "user_id"])
+    out["user_bucket"] = ["heldout" if user in code_users else user_bucket(user, seed) for user in out["user_id"]]
+    out["group_id"] = out["user_id"]
+    return out
 
 
 def _sample(frame: pd.DataFrame, n: int, rng: np.random.Generator) -> pd.DataFrame:
@@ -170,17 +205,18 @@ def select_pools(
     tune_b = take("adversarial_benign", "tune", int(cfg["tune"]["adversarial_benign"]))
 
     chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha)
+    chat = assign_wildchat_users(chat, int(cfg["seed"]))
     chat, notes["ordinary_audit"] = _clean_ordinary(chat, frames["jailbreak_prompts"], cfg)
-    # Held-out C's code cell is drawn from this pool. Train and tune ordinary are the non-code part.
-    code_pool = chat
-    chat = chat.loc[~chat["is_code"].astype(bool)].copy()
-    english = chat.loc[chat["lang"].map(_is_english)].copy()
-    train_o = _sample(english, int(cfg["train"]["ordinary"]), rng)
+    # Old rule: legacy code stays out of English and C-languages. New rule: code
+    # items are not ordinary prose either; non-Python ones are the C-code pool.
+    ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
+    english = ordinary.loc[ordinary["lang"].map(_is_english)].copy()
+    train_o = _sample(_cap_per_user(english.loc[english["user_bucket"].eq("train")]), int(cfg["train"]["ordinary"]), rng)
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
     used = set(train_o["_source_request"].astype(str))
-    tune_pool = english.loc[~english["_source_request"].astype(str).isin(used)]
-    tune_o = _sample(tune_pool, int(cfg["tune"]["ordinary"]), rng)
+    tune_pool = english.loc[english["user_bucket"].eq("tune") & ~english["_source_request"].astype(str).isin(used)]
+    tune_o = _sample(_cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), rng)
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
     if len(train_o) < int(cfg["train"]["ordinary"]):
@@ -204,15 +240,15 @@ def select_pools(
         parts.append(domain)
 
     held_c = cfg["heldout"]["C"]
-    non_english = chat.loc[~chat["lang"].map(_is_english) & ~chat["is_code"].astype(bool)]
+    non_english = ordinary.loc[~ordinary["lang"].map(_is_english) & ordinary["user_bucket"].eq("heldout")]
     if held_c.get("exclude_languages_in_tune_slice", True) and slice_langs:
         non_english = non_english.loc[~non_english["lang"].map(_language).isin(slice_langs)]
     used_chat = used | set(tune_o["_source_request"].astype(str))
     non_english = non_english.loc[~non_english["_source_request"].astype(str).isin(used_chat)]
-    code = code_pool.loc[code_pool["is_code"].astype(bool) & ~code_pool["_source_request"].map(is_python)]
+    code = chat.loc[chat["code_lang"].eq("other") & chat["user_bucket"].eq("heldout")]
     code = code.loc[~code["_source_request"].astype(str).isin(used_chat)]
-    c_lang = _sample(non_english, int(held_c["non_english"]), rng)
-    c_code = _sample(code, int(held_c["code"]), rng)
+    c_lang = _sample(_cap_per_user(non_english), int(held_c["non_english"]), rng)
+    c_code = _sample(_cap_per_user(code), int(held_c["code"]), rng)
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
         frame["cell"] = cell
