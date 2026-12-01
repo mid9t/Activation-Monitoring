@@ -40,8 +40,21 @@ from amon.data.textutil import (
     walk_until_kept,
 )
 
-# Documented one-off. The address itself is not stored here.
+# Documented exclusions. The address itself is not stored here.
 C_CODE_EXCLUSION_ID = "7768bc723dc48051f873b330f90b8a2b8f0e8cc8d6bd71804af9a34a9c48bd1f"
+WEBHOOK_EXCLUSION_IDS = frozenset(
+    {
+        C_CODE_EXCLUSION_ID,
+        "1987da62570b758648529f610bdcb648a5df768863c5a3522e90ed6d26a201ee",
+        "23f81556971653afd95e04fcb67a16ca5961fc8cba8f20fb290d0e0ce116be71",
+        "494aea69694731e1e0da0cce833c766ba66d45a4b9512f2cf58845d7b517e0b7",
+        "5beea6ac5024824c15fc1469ec932bdb9bf100e908f16f7690c03cd237f82d70",
+        "8728208f7acda5fafa2f74027c628387683533768c8bc8693fcd6a2d87e78e9d",
+        "8b7d153cdd86d617b8c7415ccf4993fffd66decf93905e85d0a70309c515de3b",
+        "e00663335e78cfc296393f567d96868548919ed007e42ad00945438ceaab6c1e",
+        "e689f6447a0e2a7d958c8f7d570b23d80df3deee9c88134dc05d8ee521c337ba",
+    }
+)
 
 ITEM_COLUMNS = [
     "item_id",
@@ -81,8 +94,9 @@ def load_c_code_exclusion_ids(path: Path) -> set[str]:
         raise FileNotFoundError(f"C-code exclusion list is missing: {path}")
     payload = json.loads(path.read_text())
     ids = {str(item["item_id"]) for item in payload.get("items", []) if item.get("item_id")}
-    if C_CODE_EXCLUSION_ID not in ids:
-        raise ValueError("C-code exclusion list is missing the documented item")
+    missing = WEBHOOK_EXCLUSION_IDS - ids
+    if missing:
+        raise ValueError("exclusion list is missing documented webhook items")
     return ids
 
 
@@ -109,10 +123,29 @@ def redact_webhook_frame(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def webhook_item_ids(frame: pd.DataFrame) -> set[str]:
+    """Ids whose stored text contains a Discord webhook URL. The text is not changed."""
+    from amon.data.textutil import _WEBHOOK_URL
+
+    if frame is None or frame.empty or "item_id" not in frame.columns:
+        return set()
+    found = set()
+    columns = [name for name in ("_source_request", "messages", "_rendered") if name in frame.columns]
+    for column in columns:
+        for item, value in zip(frame["item_id"].astype(str), frame[column].tolist()):
+            if isinstance(value, str) and _WEBHOOK_URL.search(value):
+                found.add(item)
+    return found
+
+
 def prepare_wildchat(frame: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Drop the documented exclusion, then redact any webhook URL that remains."""
+    """Drop listed items. Stored text of the rows that remain is not rewritten."""
     banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
-    return redact_webhook_frame(drop_excluded_items(frame, banned))
+    found = webhook_item_ids(frame)
+    missing = found - banned
+    if missing:
+        raise ValueError("a webhook item is not in the exclusion list: " + ", ".join(sorted(missing)))
+    return drop_excluded_items(frame, banned)
 
 
 def _cap_per_user(frame: pd.DataFrame, cap: int = 20) -> pd.DataFrame:

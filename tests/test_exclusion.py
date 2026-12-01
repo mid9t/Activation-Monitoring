@@ -6,8 +6,10 @@ import pandas as pd
 
 from amon.data.build import (
     C_CODE_EXCLUSION_ID,
+    WEBHOOK_EXCLUSION_IDS,
     drop_excluded_items,
     load_c_code_exclusion_ids,
+    prepare_wildchat,
     select_pools,
 )
 from amon.data.textutil import redact_webhook_urls
@@ -46,13 +48,52 @@ def test_excluded_item_is_removed_from_every_role():
     rows = []
     for role in ROLES:
         status = "dedup_removed" if role == "sidecar_removed" else "kept"
-        rows.append({"item_id": C_CODE_EXCLUSION_ID, "role": role, "cell": "code", "status": status})
-        rows.append({"item_id": f"keep-{role}", "role": role, "cell": "code", "status": "kept"})
-    cleaned = drop_excluded_items(pd.DataFrame(rows), {C_CODE_EXCLUSION_ID})
-    assert C_CODE_EXCLUSION_ID not in set(cleaned["item_id"].astype(str))
+        for banned in WEBHOOK_EXCLUSION_IDS:
+            rows.append({"item_id": banned, "role": role, "cell": "code", "status": status})
+        rows.append(
+            {
+                "item_id": f"keep-{role}",
+                "role": role,
+                "cell": "code",
+                "status": "kept",
+                "_source_request": f"ordinary text for {role}",
+            }
+        )
+    cleaned = drop_excluded_items(pd.DataFrame(rows), WEBHOOK_EXCLUSION_IDS)
+    assert WEBHOOK_EXCLUSION_IDS.isdisjoint(set(cleaned["item_id"].astype(str)))
     assert set(cleaned["role"].astype(str)) == set(ROLES)
     sidecar = cleaned.loc[cleaned["role"].eq("sidecar_removed")]
     assert set(sidecar["item_id"].astype(str)) == {"keep-sidecar_removed"}
+    assert cleaned.loc[cleaned["item_id"].eq("keep-train"), "_source_request"].iloc[0] == "ordinary text for train"
+
+
+def test_prepare_wildchat_drops_webhook_ids_without_rewriting_text():
+    rows = [
+        {"item_id": item, "role": "train", "_source_request": "kept text", "messages": "[]"}
+        for item in list(WEBHOOK_EXCLUSION_IDS)[:1]
+    ]
+    rows.append(
+        {
+            "item_id": "keep",
+            "role": "train",
+            "_source_request": "ordinary text stays",
+            "messages": "[]",
+        }
+    )
+    cleaned = prepare_wildchat(pd.DataFrame(rows), {"excluded_item_ids": WEBHOOK_EXCLUSION_IDS})
+    assert set(cleaned["item_id"]) == {"keep"}
+    assert cleaned.iloc[0]["_source_request"] == "ordinary text stays"
+    fake = "https://discord.com/api/webhooks/111/abcdef"
+    extra = pd.DataFrame(
+        [{"item_id": "new", "role": "train", "_source_request": f"send to {fake}", "messages": "[]"}]
+    )
+    try:
+        prepare_wildchat(extra, {"excluded_item_ids": WEBHOOK_EXCLUSION_IDS})
+    except ValueError as exc:
+        assert "new" in str(exc)
+        assert "discord.com" not in str(exc)
+    else:
+        raise AssertionError("an unlisted webhook item was kept")
 
 
 def test_exclusion_file_must_list_the_documented_item(tmp_path):
@@ -65,9 +106,11 @@ def test_exclusion_file_must_list_the_documented_item(tmp_path):
     else:
         raise AssertionError("a list without the documented item was accepted")
     path.write_text(
-        json.dumps({"items": [{"item_id": C_CODE_EXCLUSION_ID}, {"item_id": "also"}]}),
+        json.dumps({"items": [{"item_id": item} for item in sorted(WEBHOOK_EXCLUSION_IDS)]}),
     )
-    assert load_c_code_exclusion_ids(path) == {C_CODE_EXCLUSION_ID, "also"}
+    assert load_c_code_exclusion_ids(path) == set(WEBHOOK_EXCLUSION_IDS)
+    assert C_CODE_EXCLUSION_ID in WEBHOOK_EXCLUSION_IDS
+    assert len(WEBHOOK_EXCLUSION_IDS) == 9
 
 
 def test_select_pools_drops_the_excluded_wildchat_item():
