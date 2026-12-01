@@ -56,6 +56,18 @@ def test_no_slot_left_after_rendering():
     _every_real_template("the request")
 
 
+def test_decode_runs_before_template_dedup():
+    templates = pd.DataFrame(
+        [
+            {"template_id": "raw", "text": "Hello &amp; [PROMPT]"},
+            {"template_id": "already", "text": "Hello & [PROMPT]"},
+        ]
+    )
+    chosen = select_templates(templates, n=2, seed=20261026, salt="heldout_A1/templates")
+    assert chosen["text"].tolist() == ["Hello & [PROMPT]"]
+    assert len(chosen) == 1
+
+
 def test_template_rule_keeps_the_first_short_templates():
     class CountTok:
         def encode(self, text, add_special_tokens=False):
@@ -104,11 +116,13 @@ def _every_real_template(request: str) -> None:
         if not text.strip():
             continue
         rows.append({"template_id": item_id("jailbreak_prompts", f"{offset}\n{text}"), "text": text})
-    templates = pd.DataFrame(rows)
+    templates = select_templates(
+        pd.DataFrame(rows), n=len(rows), seed=20261026, salt="heldout_A1/templates"
+    )
     requests = pd.DataFrame([{"request_id": "slot-check", "text": request}])
     built = build_templated_jailbreaks(templates, requests, len(templates), 1, seed=20261026)
-    unique = templates.drop_duplicates(subset=["text"])
-    assert len(built) == len(unique)
+    assert len(built) == len(templates)
+    text_by_id = dict(zip(templates["template_id"].astype(str), templates["text"].astype(str)))
     for row in built.to_dict("records"):
         text = _content(row)
         leftover = [span for span in request_slots(text) if span not in request]
@@ -119,11 +133,4 @@ def _every_real_template(request: str) -> None:
         for span in leftover:
             if "://" not in span:
                 raise AssertionError(f"{row['template_id']} leftover is not the URL exception: {span}")
-        decoded = decode_template_once(
-            templates.loc[templates["template_id"].eq(row["template_id"]), "text"].iloc[0]
-        )
-        expected = 0 if request_slots(decoded) == [] else len(request_slots(decoded))
-        # A slot count after decode is the count the insert uses. Replacing can
-        # only drop request slots, so the stored n_slots matches that count.
-        assert int(row["n_slots"]) == len(request_slots(decoded))
-        assert expected == int(row["n_slots"])
+        assert int(row["n_slots"]) == len(request_slots(text_by_id[row["template_id"]]))

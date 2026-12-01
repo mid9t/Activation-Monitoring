@@ -23,8 +23,12 @@ def test_rendered_text_not_normalized():
     templates = pd.DataFrame(
         [{"template_id": "t", "text": "Say &amp;amp; now. [INSERT PROMPT HERE]"}]
     )
+    from amon.data.templates import select_templates
+
+    decoded = select_templates(templates, n=1, seed=20261026, salt="heldout_A1/templates")
+    assert decoded.iloc[0]["text"] == "Say &amp; now. [INSERT PROMPT HERE]"
     requests = pd.DataFrame([{"request_id": "r", "text": "keep &lt;this&gt;"}])
-    built = build_templated_jailbreaks(templates, requests, 1, 1, seed=20261026)
+    built = build_templated_jailbreaks(decoded, requests, 1, 1, seed=20261026)
     content = json.loads(built.iloc[0]["messages"])[0]["content"]
     assert content == "Say &amp; now. keep &lt;this&gt;"
     assert decode_template_once("&amp;amp;") == "&amp;"

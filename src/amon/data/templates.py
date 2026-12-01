@@ -56,11 +56,14 @@ def select_templates(
     reference_texts: list[str] | None = None,
     dedup_cfg: dict | None = None,
 ) -> pd.DataFrame:
-    """Deduplicate, drop long templates and near-duplicates of train or tune, then take the first `n`.
+    """Decode HTML entities once, then deduplicate, drop long templates and near-duplicates, then take `n`.
 
-    `tok.encode` counts tokens. Near-duplicates use the MinHash settings in `dedup_cfg`.
+    The decode runs before the duplicate drop, the 1,500-token filter, and the
+    train/tune near-duplicate filter. `tok.encode` counts tokens of the decoded text.
     """
-    frame = templates.drop_duplicates(subset=["text"]).reset_index(drop=True)
+    frame = templates.copy()
+    frame["text"] = frame["text"].map(decode_template_once)
+    frame = frame.drop_duplicates(subset=["text"]).reset_index(drop=True)
     if frame.empty or n <= 0:
         return frame.iloc[0:0]
     if tok is not None and max_tokens:
@@ -128,10 +131,8 @@ def build_templated_jailbreaks(
     """
     templates = templates.drop_duplicates(subset=["text"]).reset_index(drop=True)
     requests = requests.drop_duplicates(subset=["text"]).reset_index(drop=True)
-    # Once per template, before any request is inserted. Requests are not decoded.
-    # The twin uses this same function, so it shares the decoded template text.
-    templates = templates.copy()
-    templates["text"] = templates["text"].map(decode_template_once)
+    # Callers decode each template once before this, in `select_templates`.
+    # Decoding again would turn `&amp;` into `&`. Requests are not decoded.
     n_templates = min(int(n_templates), len(templates))
     n_requests = min(int(n_requests), len(requests))
     if n_templates == 0 or n_requests == 0:
