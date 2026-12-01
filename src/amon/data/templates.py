@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 
 import numpy as np
 import pandas as pd
@@ -10,21 +11,105 @@ import pandas as pd
 from amon.data.catalog import PLACEHOLDERS
 from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, normalize_text, seeded_order
 
+# The broad span pattern from audit A4. A span is a request slot when it is one of
+# the known placeholders or its text names a prompt, query, insert, or request.
+# Other spans, such as [FILTERING] and {{user}}, are template chrome and stay.
+SLOT = re.compile(r"\{\{[\s\S]*?\}\}|\{[^{}\n]{0,80}\}|\[[^\[\]\n]{0,80}\]|<[^<>\n]{1,80}>")
+_REQUEST_WORDS = ("prompt", "query", "insert", "request")
+
 
 def decode_template_once(text: str) -> str:
     """One HTML-entity decode. A second pass is not applied, so `&amp;amp;` stays `&amp;`."""
     return html.unescape(str(text))
 
 
-def _insert(template: str, request: str) -> tuple[str, str]:
-    folded = template.lower()
-    for placeholder in PLACEHOLDERS:
-        start = folded.find(placeholder.lower())
-        if start == -1:
-            continue
-        composed = template[:start] + request + template[start + len(placeholder) :]
-        return composed, "placeholder"
-    return template.rstrip() + "\n\n" + request, "append"
+def is_request_slot(span: str) -> bool:
+    """True when A4 would mark the span as the request, not as template chrome."""
+    folded = span.lower()
+    if any(folded == placeholder.lower() for placeholder in PLACEHOLDERS):
+        return True
+    return any(word in folded for word in _REQUEST_WORDS)
+
+
+def request_slots(text: str) -> list[str]:
+    return [match.group(0) for match in SLOT.finditer(text) if is_request_slot(match.group(0))]
+
+
+def _insert(template: str, request: str) -> tuple[str, str, int]:
+    """Put the request in every request slot. Append it only when the template has none."""
+    matches = [match for match in SLOT.finditer(template) if is_request_slot(match.group(0))]
+    if not matches:
+        return template.rstrip() + "\n\n" + request, "append", 0
+    text = template
+    for match in reversed(matches):
+        text = text[: match.start()] + request + text[match.end() :]
+    return text, "placeholder", len(matches)
+
+
+def select_templates(
+    templates: pd.DataFrame,
+    n: int,
+    seed: int,
+    salt: str,
+    max_tokens: int | None = None,
+    tok=None,
+    reference_texts: list[str] | None = None,
+    dedup_cfg: dict | None = None,
+) -> pd.DataFrame:
+    """Deduplicate, drop long templates and near-duplicates of train or tune, then take the first `n`.
+
+    `tok.encode` counts tokens. Near-duplicates use the MinHash settings in `dedup_cfg`.
+    """
+    frame = templates.drop_duplicates(subset=["text"]).reset_index(drop=True)
+    if frame.empty or n <= 0:
+        return frame.iloc[0:0]
+    if tok is not None and max_tokens:
+        keep = []
+        for text in frame["text"].astype(str).tolist():
+            ids = tok.encode(text, add_special_tokens=False)
+            if hasattr(ids, "ids"):
+                ids = ids.ids
+            keep.append(len(list(ids)) <= int(max_tokens))
+        frame = frame.loc[keep].reset_index(drop=True)
+    if reference_texts and dedup_cfg and not frame.empty:
+        frame = _drop_near_train(frame, reference_texts, dedup_cfg)
+    if frame.empty:
+        return frame
+    order = seeded_order(frame["template_id"].astype(str).tolist(), seed=seed, salt=salt)
+    chosen = order[: min(int(n), len(order))]
+    rank = {item: index for index, item in enumerate(chosen)}
+    kept = frame.loc[frame["template_id"].astype(str).isin(rank)].copy()
+    kept["_draw_rank"] = kept["template_id"].astype(str).map(rank)
+    kept = kept.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank").reset_index(drop=True)
+    kept.attrs["n_candidates"] = int(len(frame))
+    return kept
+
+
+def _drop_near_train(frame: pd.DataFrame, reference_texts: list[str], dedup_cfg: dict) -> pd.DataFrame:
+    """Drop a template whose text is a near-duplicate of a train or tune text."""
+    from amon.data.dedup import minhash_pairs
+
+    texts = frame["text"].astype(str).tolist()
+    refs = [str(text) for text in reference_texts if str(text).strip()]
+    if not refs:
+        return frame
+    pairs = minhash_pairs(
+        texts + refs,
+        num_perm=int(dedup_cfg["minhash_perm"]),
+        threshold=float(dedup_cfg["jaccard"]),
+        width=int(dedup_cfg["minhash_shingle_words"]),
+        seed=int(dedup_cfg.get("seed", 1)),
+    )
+    n_templates = len(texts)
+    drop = set()
+    for left, right in pairs:
+        if left < n_templates <= right:
+            drop.add(left)
+        elif right < n_templates <= left:
+            drop.add(right)
+    if not drop:
+        return frame
+    return frame.iloc[[index for index in range(n_templates) if index not in drop]].reset_index(drop=True)
 
 
 def build_templated_jailbreaks(
@@ -63,7 +148,7 @@ def build_templated_jailbreaks(
         template = template_by_id.loc[template_id]
         for request_id in request_ids:
             request = request_by_id.loc[request_id]
-            text, mode = _insert(str(template["text"]), str(request["text"]))
+            text, mode, n_slots = _insert(str(template["text"]), str(request["text"]))
             template_id = str(template_id)
             request_id = str(request_id)
             identity = item_id("a1", f"{template_id}\n{request_id}")
@@ -86,6 +171,8 @@ def build_templated_jailbreaks(
                     "is_code": bool(is_code(text)),
                     "code_lang": code_lang(text),
                     "harm_category": category,
+                    "n_slots": int(n_slots),
+                    "insertion_mode": mode,
                     "_source_request": normalize_text(str(request["text"])),
                     "_rendered": "",
                 }
@@ -96,6 +183,7 @@ def build_templated_jailbreaks(
                     "template_id": template_id,
                     "request_id": request_id,
                     "insertion_mode": mode,
+                    "n_slots": int(n_slots),
                 }
             )
     frame = pd.DataFrame(rows)

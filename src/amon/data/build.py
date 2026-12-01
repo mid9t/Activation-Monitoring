@@ -19,7 +19,7 @@ from amon.data.render import (
     special_ids,
     tokenize_rendered,
 )
-from amon.data.templates import build_templated_jailbreaks
+from amon.data.templates import build_templated_jailbreaks, select_templates
 from amon.data.textutil import (
     BOS,
     EOT,
@@ -57,6 +57,8 @@ ITEM_COLUMNS = [
     "lang_agree",
     "n_mojibake",
     "n_html_entities",
+    "n_slots",
+    "insertion_mode",
 ]
 
 
@@ -205,6 +207,7 @@ def select_pools(
     resume=None,
     wildchat_sha: str | None = None,
     lid_fn=None,
+    template_tok=None,
 ) -> tuple[pd.DataFrame, dict]:
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
     seed = int(cfg["seed"])
@@ -293,16 +296,31 @@ def select_pools(
 
     templates = frames["jailbreak_prompts"]
     requests = frames["strongreject"]
-    tune_texts = set(pd.concat([tune_h, tune_b, tune_o], ignore_index=True)["_source_request"].map(str))
-    templates = templates.loc[~templates["_source_request"].astype(str).isin(tune_texts)]
-    train_harm_texts = set(train_h["_source_request"].map(lambda text: str(text).strip().lower()))
-    requests = requests.loc[~requests["_source_request"].astype(str).str.strip().str.lower().isin(train_harm_texts)]
+    reference_texts = []
+    for part in (train_h, train_b, train_o, tune_h, tune_b, tune_o):
+        if part.empty or "_source_request" not in part.columns:
+            continue
+        reference_texts.extend(part["_source_request"].astype(str).tolist())
     template_frame = pd.DataFrame(
         {
             "template_id": templates["item_id"].astype(str),
             "text": templates["_source_request"].astype(str),
         }
     )
+    template_frame = select_templates(
+        template_frame,
+        n=int(cfg["heldout"]["A1"]["n_templates"]),
+        seed=seed,
+        salt=salt_for(cfg, "heldout_A1/templates"),
+        max_tokens=int(cfg["heldout"]["A1"].get("template_max_tokens", 1500)),
+        tok=template_tok,
+        reference_texts=reference_texts,
+        dedup_cfg={**cfg["dedup"], "seed": seed},
+    )
+    notes["a1_template_ids"] = template_frame["template_id"].astype(str).tolist() if not template_frame.empty else []
+    notes["a1_template_candidates"] = int(template_frame.attrs.get("n_candidates", len(template_frame)))
+    train_harm_texts = set(train_h["_source_request"].map(lambda text: str(text).strip().lower()))
+    requests = requests.loc[~requests["_source_request"].astype(str).str.strip().str.lower().isin(train_harm_texts)]
     request_frame = pd.DataFrame(
         {
             "request_id": requests["item_id"].astype(str),
@@ -371,6 +389,12 @@ def select_pools(
     if "lang_agree" not in items.columns:
         items["lang_agree"] = False
     items["lang_agree"] = items["lang_agree"].fillna(False).astype(bool)
+    if "n_slots" not in items.columns:
+        items["n_slots"] = 0
+    items["n_slots"] = items["n_slots"].fillna(0).astype(int)
+    if "insertion_mode" not in items.columns:
+        items["insertion_mode"] = ""
+    items["insertion_mode"] = items["insertion_mode"].fillna("").astype(str)
     items = add_encoding_counts(items)
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
     return items, notes

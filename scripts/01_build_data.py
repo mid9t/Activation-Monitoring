@@ -37,12 +37,12 @@ def main(argv: list[str] | None = None) -> int:
     models = load_config("models.yaml")
     root = paths.data_root
     resume = ResumeStore(root)
-    before, notes = _items(root, data_cfg, models, resume)
     from transformers import AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(
         models["monitored"]["repo"], revision=models["monitored"]["revision"]
     )
+    before, notes = _items(root, data_cfg, models, resume, tok)
     items, tokens, token_report = render_and_tokenize(before, tok, int(data_cfg["max_tokens"]))
     input_ids_by_item = token_report.pop("input_ids_by_item")
     notes["tokens"] = token_report
@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _items(root, data_cfg: dict, models: dict, resume: ResumeStore):
+def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok=None):
     """Normalized sources and the selected item table, reloaded when a checkpoint matches."""
     code_norm = source_hash("src/amon/data/normalize.py", "src/amon/data/sources.py")
     frames = {}
@@ -159,6 +159,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore):
         resume=resume,
         wildchat_sha=resume.frame_sha("normalized_wildchat"),
         lid_fn=lid_fn,
+        template_tok=template_tok,
     )
     resume.save_selected(items, notes, selected_fp)
     print(f"saved selected items: {len(items)}", flush=True)
