@@ -430,6 +430,84 @@ def _embed_pairs(frame, texts, flags, langs, embed_fn, cosine, cfg):
     return pairs, scores
 
 
+def anchor_match_roles(
+    candidate_ids: list[str],
+    candidate_texts: list[str],
+    anchor_ids: list[str],
+    anchor_texts: list[str],
+    anchor_roles: list[str],
+    cfg: dict,
+    candidate_langs: list[str] | None = None,
+    anchor_langs: list[str] | None = None,
+    candidate_code: list[bool] | None = None,
+    anchor_code: list[bool] | None = None,
+) -> dict[str, str]:
+    """Map a candidate id to the role of a train or tune text it near-duplicates.
+
+    MinHash always runs. Paraphrase matching uses the English model for English
+    and the multilingual model for other languages. Code is MinHash only.
+    """
+    if not candidate_ids or not anchor_ids:
+        return {}
+    width = int(cfg["minhash_shingle_words"])
+    modes = [script_mode(text, False) for text in candidate_texts + anchor_texts]
+    pairs = minhash_pairs(
+        list(candidate_texts) + list(anchor_texts),
+        num_perm=int(cfg["minhash_perm"]),
+        threshold=float(cfg["jaccard"]),
+        width=width,
+        seed=int(cfg.get("seed", 1)),
+        modes=modes,
+    )
+    n_cand = len(candidate_ids)
+    found: dict[str, str] = {}
+    for left, right in pairs:
+        if left < n_cand <= right:
+            cand, anchor = left, right - n_cand
+        elif right < n_cand <= left:
+            cand, anchor = right, left - n_cand
+        else:
+            continue
+        found.setdefault(candidate_ids[cand], anchor_roles[anchor])
+    embed_fn = cfg.get("embed_fn")
+    multi = cfg.get("embed_fn_multilingual")
+    if embed_fn is None and multi is None:
+        return found
+    cand_lang = candidate_langs or [""] * n_cand
+    anc_lang = anchor_langs or [""] * len(anchor_ids)
+    cand_code = candidate_code or [False] * n_cand
+    anc_code = anchor_code or [False] * len(anchor_ids)
+    cosine = float(cfg.get("embed_cosine", 0.9))
+    multi_cosine = float(cfg.get("multilingual_cosine", cosine))
+
+    def score_group(cand_idx, anc_idx, fn, threshold):
+        if fn is None or not cand_idx or not anc_idx:
+            return
+        vectors = np.asarray(fn([candidate_texts[i] for i in cand_idx] + [anchor_texts[i] for i in anc_idx]), dtype=np.float64)
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        unit = vectors / norms
+        n_left = len(cand_idx)
+        sims = unit[:n_left] @ unit[n_left:].T
+        for row, col in zip(*np.where(sims >= threshold)):
+            if cand_lang[cand_idx[row]] != anc_lang[anc_idx[col]]:
+                continue
+            found.setdefault(candidate_ids[cand_idx[row]], anchor_roles[anc_idx[col]])
+
+    english_c = [i for i, (code, lang) in enumerate(zip(cand_code, cand_lang)) if not code and _is_english_label(lang)]
+    english_a = [i for i, (code, lang) in enumerate(zip(anc_code, anc_lang)) if not code and _is_english_label(lang)]
+    score_group(english_c, english_a, embed_fn, cosine)
+    other_langs = sorted({lang for lang, code in zip(cand_lang, cand_code) if not code and not _is_english_label(lang)})
+    for lang in other_langs:
+        score_group(
+            [i for i in range(n_cand) if not cand_code[i] and cand_lang[i] == lang],
+            [i for i in range(len(anchor_ids)) if not anc_code[i] and anc_lang[i] == lang],
+            multi,
+            multi_cosine,
+        )
+    return found
+
+
 def cross_role_group_ids(items: pd.DataFrame) -> list[str]:
     """group_ids that still contain more than one role."""
     if items.empty:

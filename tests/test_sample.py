@@ -33,6 +33,20 @@ def test_walk_reaches_target():
     assert result["candidates_drawn"] > 10
 
 
+def test_cell_reaches_target_after_cap_losses():
+    ids = [f"{index:03d}" for index in range(10)]
+    order = seeded_order(ids, seed=20261026, salt="train/ordinary")
+    over = set(order[:2])
+
+    def keep(item: str):
+        return "cap" if item in over else "keep"
+
+    result = walk_until_kept(ids, 20261026, "train/ordinary", 4, keep)
+    assert result["lost_to_cap"] == 2
+    assert result["kept"] == order[2:6]
+    assert result["pool_exhausted"] is False
+
+
 def test_walk_is_deterministic():
     ids = [f"{index:03d}" for index in range(20)]
 

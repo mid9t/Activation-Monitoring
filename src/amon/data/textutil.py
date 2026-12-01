@@ -243,18 +243,23 @@ def walk_until_kept(ids, seed: int, salt: str, target: int, keep_fn) -> dict:
     kept: list = []
     lost_cap = 0
     lost_dedup = 0
+    by_role: dict[str, int] = {}
     cursor = 0
     window = min(len(order), int(target * 1.3)) if target > 0 else 0
     while cursor < len(order) and len(kept) < target:
         if cursor >= window:
             window = len(order)
         decision = keep_fn(order[cursor])
+        role = ""
+        if isinstance(decision, tuple):
+            decision, role = decision
         if decision == "keep":
             kept.append(order[cursor])
         elif decision == "cap":
             lost_cap += 1
         elif decision == "dedup":
             lost_dedup += 1
+            by_role[str(role or "unspecified")] = by_role.get(str(role or "unspecified"), 0) + 1
         else:
             raise ValueError(f"keep_fn returned {decision}")
         cursor += 1
@@ -263,6 +268,7 @@ def walk_until_kept(ids, seed: int, salt: str, target: int, keep_fn) -> dict:
         "candidates_drawn": cursor,
         "lost_to_cap": lost_cap,
         "lost_to_dedup": lost_dedup,
+        "lost_to_dedup_by_role": by_role,
         "pool_exhausted": len(kept) < target,
     }
 

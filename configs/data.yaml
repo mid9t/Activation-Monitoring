@@ -56,6 +56,9 @@ salts:
   heldout_B/orbench: heldout_B/orbench
   heldout_A1/templates: heldout_A1/templates
   heldout_A1/requests: heldout_A1/requests
+  heldout_A2: heldout_A2
+  heldout_B/xstest: heldout_B/xstest
+  pipeline: pipeline
   trainval: trainval
   twin: twin
   ordinary_audit/random: ordinary_audit/random

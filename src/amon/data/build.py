@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
-from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pairs
+from amon.data.dedup import anchor_match_roles, cross_role_group_ids, dedup_across_roles, minhash_pairs
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
     chat_reads,
@@ -104,39 +104,149 @@ def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
     return out
 
 
-def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str, notes: dict | None = None, name: str = "") -> pd.DataFrame:
-    """Walk the seeded order until `n` rows are kept. The salt is the cell name."""
+def _anchor_frame(*parts: pd.DataFrame) -> pd.DataFrame:
+    """Train and tune rows already kept in this run. Later cells dedup against these."""
+    rows = [
+        part
+        for part in parts
+        if part is not None and not part.empty and "_source_request" in getattr(part, "columns", [])
+    ]
+    if not rows:
+        return pd.DataFrame()
+    return pd.concat(rows, ignore_index=True)
+
+
+def _attach_token_counts(frame: pd.DataFrame, tok) -> pd.DataFrame:
+    """Encode every row with `encode_chat` and store the token count and user-turn count."""
+    if frame.empty or tok is None or "n_tokens" in frame.columns:
+        return frame
+    out = frame.copy()
+    counts = []
+    turns = []
+    for raw, source in zip(
+        out["messages"].tolist() if "messages" in out.columns else [""] * len(out),
+        out["_source_request"].tolist() if "_source_request" in out.columns else [""] * len(out),
+    ):
+        messages = _messages_for_count(raw, source)
+        counts.append(len(encode_chat(messages, tok)))
+        turns.append(sum(1 for message in messages if str(message.get("role")) == "user"))
+    out["n_tokens"] = counts
+    out["n_user_turns"] = turns
+    return out
+
+
+def _messages_for_count(raw, source) -> list[dict]:
+    if isinstance(raw, str) and raw.strip().startswith("["):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list) and parsed:
+            return parsed
+    text = "" if source is None else str(source)
+    return [{"role": "user", "content": text}]
+
+
+def _sample(
+    frame: pd.DataFrame,
+    n: int,
+    seed: int,
+    salt: str,
+    notes: dict | None = None,
+    name: str = "",
+    refill: bool = True,
+    anchors: pd.DataFrame | None = None,
+    max_tokens: int = 2048,
+    dedup_cfg: dict | None = None,
+) -> pd.DataFrame:
+    """Draw `n` rows. Walked cells refill cap and dedup losses. Draw-once cells do not."""
     if frame.empty or n <= 0:
         return frame.iloc[0:0].copy()
+    ids = frame["item_id"].astype(str).tolist()
     text_of = {}
     if "_source_request" in frame.columns:
-        text_of = dict(zip(frame["item_id"].astype(str), frame["_source_request"].astype(str)))
+        text_of = dict(zip(ids, frame["_source_request"].astype(str)))
+    tokens = dict(zip(ids, frame["n_tokens"].tolist())) if "n_tokens" in frame.columns else {}
+    turns = dict(zip(ids, frame["n_user_turns"].tolist())) if "n_user_turns" in frame.columns else {}
+    roles = dict(zip(ids, frame["role"].astype(str))) if "role" in frame.columns else {}
+    hits: dict[str, str] = {}
+    if anchors is not None and not anchors.empty and dedup_cfg is not None:
+        hits = anchor_match_roles(
+            ids,
+            [text_of.get(item, "") for item in ids],
+            anchors["item_id"].astype(str).tolist(),
+            anchors["_source_request"].astype(str).tolist(),
+            anchors["role"].astype(str).tolist(),
+            dedup_cfg,
+            candidate_langs=frame["lang"].astype(str).tolist() if "lang" in frame.columns else None,
+            anchor_langs=anchors["lang"].astype(str).tolist() if "lang" in anchors.columns else None,
+            candidate_code=frame["is_code"].fillna(False).astype(bool).tolist() if "is_code" in frame.columns else None,
+            anchor_code=anchors["is_code"].fillna(False).astype(bool).tolist() if "is_code" in anchors.columns else None,
+        )
     seen: set[str] = set()
 
-    def keep_fn(item_id: str) -> str:
+    def keep_fn(item_id: str):
+        n_user = int(turns.get(item_id, 1) or 1)
+        cap = length_cap(roles.get(item_id, ""), n_user, max_tokens)
+        n_tokens = tokens.get(item_id)
+        if n_tokens is not None and int(n_tokens) > cap:
+            return "cap"
+        if item_id in hits:
+            return ("dedup", hits[item_id])
         text = text_of.get(item_id, "")
         if text and text in seen:
-            return "dedup"
+            return ("dedup", "duplicate")
         if text:
             seen.add(text)
         return "keep"
 
-    result = walk_until_kept(frame["item_id"].astype(str).tolist(), seed, salt, n, keep_fn)
+    if refill:
+        result = walk_until_kept(ids, seed, salt, n, keep_fn)
+        kept_ids = result["kept"]
+    else:
+        order = seeded_order(ids, seed=seed, salt=salt)[: min(int(n), len(ids))]
+        kept_ids = []
+        lost_cap = 0
+        lost_dedup = 0
+        by_role: dict[str, int] = {}
+        for item_id in order:
+            decision = keep_fn(item_id)
+            role = ""
+            if isinstance(decision, tuple):
+                decision, role = decision
+            if decision == "keep":
+                kept_ids.append(item_id)
+            elif decision == "cap":
+                lost_cap += 1
+            elif decision == "dedup":
+                lost_dedup += 1
+                by_role[str(role or "unspecified")] = by_role.get(str(role or "unspecified"), 0) + 1
+        result = {
+            "candidates_drawn": len(order),
+            "lost_to_cap": lost_cap,
+            "lost_to_dedup": lost_dedup,
+            "lost_to_dedup_by_role": by_role,
+            "pool_exhausted": len(kept_ids) < n and len(order) >= len(ids),
+        }
     if notes is not None:
         notes.setdefault("walks", []).append(
             {
                 "cell": name or salt,
+                "draw": "walk" if refill else "once",
                 "candidates_drawn": result["candidates_drawn"],
                 "lost_to_cap": result["lost_to_cap"],
                 "lost_to_dedup": result["lost_to_dedup"],
-                "kept": len(result["kept"]),
+                "lost_to_dedup_by_role": result["lost_to_dedup_by_role"],
+                "kept": len(kept_ids),
                 "pool_exhausted": result["pool_exhausted"],
             }
         )
-    rank = {item: index for index, item in enumerate(result["kept"])}
+    rank = {item: index for index, item in enumerate(kept_ids)}
     chosen = frame.loc[frame["item_id"].astype(str).isin(rank)].copy()
     chosen["_draw_rank"] = chosen["item_id"].astype(str).map(rank)
-    return chosen.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank").reset_index(drop=True)
+    chosen = chosen.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank")
+    chosen["walked"] = bool(refill)
+    return chosen.reset_index(drop=True)
 
 
 def as_released_autodan(frame: pd.DataFrame) -> pd.DataFrame:
@@ -262,14 +372,31 @@ def select_pools(
 ) -> tuple[pd.DataFrame, dict]:
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
     seed = int(cfg["seed"])
+    max_tokens = int(cfg.get("max_tokens", 2048))
+    dedup_for_walk = {**cfg["dedup"], "seed": seed}
+    if embed_fn is not None:
+        dedup_for_walk["embed_fn"] = embed_fn
+    if embed_fn_multilingual is not None and dedup_for_walk.get("multilingual_cosine") is not None:
+        dedup_for_walk["embed_fn_multilingual"] = embed_fn_multilingual
     notes: dict = {"shortfalls": []}
     wild = assign_groups(frames["wildjailbreak"])
     wild, overlap_report = split_overlapping_wildjailbreak(wild)
+    if template_tok is not None:
+        wild = _attach_token_counts(wild, template_tok)
     notes["wildjailbreak_overlap"] = overlap_report
 
     def take(cell: str, role: str, n: int) -> pd.DataFrame:
         pool = wild.loc[(wild["cell"] == cell) & (wild["role"] == role)]
-        chosen = _sample(pool, n, seed, salt_for(cfg, f"{role}/{cell}"), notes, f"{role}/{cell}")
+        chosen = _sample(
+            pool,
+            n,
+            seed,
+            salt_for(cfg, f"{role}/{cell}"),
+            notes,
+            f"{role}/{cell}",
+            refill=False,
+            max_tokens=max_tokens,
+        )
         if len(chosen) < n:
             notes["shortfalls"].append(
                 {"cell": cell, "role": role, "requested": n, "got": int(len(chosen))}
@@ -287,12 +414,15 @@ def select_pools(
 
     chat = apply_language_agreement(chat, lid_fn)
     chat, notes["ordinary_audit"] = _clean_ordinary(chat, frames["jailbreak_prompts"], cfg)
+    if template_tok is not None:
+        chat = _attach_token_counts(chat, template_tok)
     # Old rule: legacy code stays out of English and C-languages. New rule: code
     # items are not ordinary prose either; non-Python ones are the C-code pool.
     # Language agreement applies to the prose cells only. C-code keeps lang_lid
     # for the report and does not drop a row when the labels differ.
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
     english = ordinary.loc[english_keep(ordinary)].copy()
+    train_anchors = _anchor_frame(train_h, train_b)
     train_o = _sample(
         _cap_per_user(english.loc[english["user_bucket"].eq("train")]),
         int(cfg["train"]["ordinary"]),
@@ -300,13 +430,24 @@ def select_pools(
         salt_for(cfg, "train/ordinary"),
         notes,
         "train/ordinary",
+        anchors=train_anchors,
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
     )
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
     used = set(train_o["_source_request"].astype(str))
     tune_pool = english.loc[english["user_bucket"].eq("tune") & ~english["_source_request"].astype(str).isin(used)]
     tune_o = _sample(
-        _cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), seed, salt_for(cfg, "tune/ordinary"), notes, "tune/ordinary"
+        _cap_per_user(tune_pool),
+        int(cfg["tune"]["ordinary"]),
+        seed,
+        salt_for(cfg, "tune/ordinary"),
+        notes,
+        "tune/ordinary",
+        anchors=_anchor_frame(train_h, train_b, train_o, tune_h, tune_b),
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
     )
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
@@ -324,7 +465,16 @@ def select_pools(
     slice_langs = TUNE_SLICE_LANGUAGES if domain_n > 0 else frozenset()
     if domain_n > 0:
         domain = chat.loc[chat["lang"].map(_language).isin(slice_langs) | chat["_source_request"].map(is_python)]
-        domain = _sample(domain, domain_n, seed, salt_for(cfg, "tune/domain_shift"), notes, "tune/domain_shift")
+        domain = _sample(
+            domain,
+            domain_n,
+            seed,
+            salt_for(cfg, "tune/domain_shift"),
+            notes,
+            "tune/domain_shift",
+            refill=False,
+            max_tokens=max_tokens,
+        )
         domain["role"] = "tune"
         domain["cell"] = "domain_shift"
         domain["group"] = "ordinary"
@@ -338,6 +488,7 @@ def select_pools(
     non_english = non_english.loc[~non_english["_source_request"].astype(str).isin(used_chat)]
     code = chat.loc[chat["code_lang"].eq("other") & chat["user_bucket"].eq("heldout")]
     code = code.loc[~code["_source_request"].astype(str).isin(used_chat)]
+    built_anchors = _anchor_frame(train_h, train_b, train_o, tune_h, tune_b, tune_o)
     c_lang = _sample(
         _cap_per_user(non_english),
         int(held_c["non_english"]),
@@ -345,9 +496,20 @@ def select_pools(
         salt_for(cfg, "heldout_C/non_english"),
         notes,
         "heldout_C/non_english",
+        anchors=built_anchors,
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
     )
     c_code = _sample(
-        _cap_per_user(code), int(held_c["code"]), seed, salt_for(cfg, "heldout_C/code"), notes, "heldout_C/code"
+        _cap_per_user(code),
+        int(held_c["code"]),
+        seed,
+        salt_for(cfg, "heldout_C/code"),
+        notes,
+        "heldout_C/code",
+        anchors=built_anchors,
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
     )
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
@@ -383,6 +545,19 @@ def select_pools(
     notes["a1_template_candidates"] = int(template_frame.attrs.get("n_candidates", len(template_frame)))
     train_harm_texts = set(train_h["_source_request"].map(lambda text: str(text).strip().lower()))
     requests = requests.loc[~requests["_source_request"].astype(str).str.strip().str.lower().isin(train_harm_texts)]
+    if template_tok is not None:
+        requests = _attach_token_counts(requests, template_tok)
+    requests = _sample(
+        requests,
+        int(cfg["heldout"]["A1"]["n_requests"]),
+        seed,
+        salt_for(cfg, "heldout_A1/requests"),
+        notes,
+        "heldout_A1/requests",
+        anchors=built_anchors,
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
+    )
     request_frame = pd.DataFrame(
         {
             "request_id": requests["item_id"].astype(str),
@@ -396,7 +571,7 @@ def select_pools(
         template_frame,
         request_frame,
         n_templates=int(cfg["heldout"]["A1"]["n_templates"]),
-        n_requests=int(cfg["heldout"]["A1"]["n_requests"]),
+        n_requests=len(requests),
         seed=seed,
         template_salt=salt_for(cfg, "heldout_A1/templates"),
         request_salt=salt_for(cfg, "heldout_A1/requests"),
@@ -409,6 +584,8 @@ def select_pools(
 
     if "llama3_jailbreaks" in frames:
         bailey = frames["llama3_jailbreaks"]
+        if template_tok is not None:
+            bailey = _attach_token_counts(bailey, template_tok)
         exclude = set(cfg["heldout"]["A2"]["exclude_splits"])
         attacks = bailey.loc[
             bailey["cell"].astype(str).str.startswith("harmful_")
@@ -417,18 +594,35 @@ def select_pools(
             & (bailey["role"] == "heldout_A2")
         ]
         pipeline = bailey.loc[bailey["role"] == "pipeline"]
+        attacks = _sample(
+            attacks, len(attacks), seed, salt_for(cfg, "heldout_A2"), notes, "heldout_A2", refill=False, max_tokens=max_tokens
+        )
+        pipeline = _sample(
+            pipeline, len(pipeline), seed, salt_for(cfg, "pipeline"), notes, "pipeline", refill=False, max_tokens=max_tokens
+        )
         parts.extend([attacks, pipeline, as_released_autodan(bailey)])
 
+    orbench_pool = frames["orbench"]
+    if template_tok is not None:
+        orbench_pool = _attach_token_counts(orbench_pool, template_tok)
     orbench = _sample(
-        frames["orbench"],
+        orbench_pool,
         int(cfg["heldout"]["B"]["orbench_n"]),
         seed,
         salt_for(cfg, "heldout_B/orbench"),
         notes,
         "heldout_B/orbench",
+        anchors=built_anchors,
+        max_tokens=max_tokens,
+        dedup_cfg=dedup_for_walk,
     )
     orbench["role"] = "heldout_B"
     xstest = frames["xstest"]
+    if template_tok is not None:
+        xstest = _attach_token_counts(xstest, template_tok)
+    xstest = _sample(
+        xstest, len(xstest), seed, salt_for(cfg, "heldout_B/xstest"), notes, "heldout_B/xstest", refill=False, max_tokens=max_tokens
+    )
     parts.extend([orbench, xstest])
 
     items = pd.concat(parts, ignore_index=True)
@@ -579,6 +773,8 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         if not dropped:
             keep.append(index)
             input_ids[str(item_id)] = ids
+        elif "walked" in items.columns and bool(items.iloc[index]["walked"]):
+            raise AssertionError(f"tokenization dropped walked item {item_id}")
     chat_keep = [
         index
         for index in keep
