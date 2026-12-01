@@ -406,14 +406,28 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataF
         buckets: dict[int, list[int]] = {}
         for index in range(len(out)):
             buckets.setdefault(find(index), []).append(index)
-        positions = {item_id: index for index, item_id in enumerate(out["item_id"].tolist())}
         ordered = out.reset_index(drop=True)
+        seed = int(_cfg(cfg, "seed"))
+        salt = salt_for(cfg, "wildchat/neardup")
+        capped = 0
+        dropped_cluster = 0
         for members in buckets.values():
-            chosen = sorted(members, key=lambda index: ordered.iloc[index]["item_id"])[:cap]
-            keep.extend(chosen)
+            if len(members) > cap:
+                capped += 1
+                dropped_cluster += len(members) - cap
+            member_ids = [str(ordered.iloc[index]["item_id"]) for index in members]
+            chosen_ids = set(seeded_order(member_ids, seed=seed, salt=salt)[:cap])
+            keep.extend(
+                index for index in members if str(ordered.iloc[index]["item_id"]) in chosen_ids
+            )
         out = ordered.iloc[sorted(keep)]
+    else:
+        capped = 0
+        dropped_cluster = 0
     out = out.reset_index(drop=True)
     out.attrs["min_token_dropped"] = dropped_short
+    out.attrs["neardup_clusters_capped"] = capped
+    out.attrs["neardup_items_dropped"] = dropped_cluster
     return out
 
 
@@ -515,6 +529,8 @@ def select_pools(
     chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha, tok=template_tok)
     notes["wildchat_filter"] = {
         "min_token_dropped": int(chat.attrs.get("min_token_dropped", 0)),
+        "neardup_clusters_capped": int(chat.attrs.get("neardup_clusters_capped", 0)),
+        "neardup_items_dropped": int(chat.attrs.get("neardup_items_dropped", 0)),
     }
     chat = prepare_wildchat(chat, cfg)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
