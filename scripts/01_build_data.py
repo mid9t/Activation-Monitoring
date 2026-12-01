@@ -63,7 +63,10 @@ def main(argv: list[str] | None = None) -> int:
     splits.mkdir(exist_ok=True)
     hashes = {}
     split_ids = {}
-    for role, frame in public.groupby("role"):
+    split_source = public
+    if "status" in split_source.columns:
+        split_source = split_source.loc[split_source["status"].astype(str).ne("dedup_removed")]
+    for role, frame in split_source.groupby("role"):
         path = splits / f"{role}.ids"
         ids = sorted(frame["item_id"].astype(str))
         require_unique_ids(ids, f"{role}.ids")

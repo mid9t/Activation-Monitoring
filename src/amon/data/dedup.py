@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -9,9 +10,10 @@ import pandas as pd
 
 from amon.data.textutil import user_text
 
-# Lower rank keeps the row when a near-duplicate crosses roles.
+# Lower rank keeps the row when two anchor roles match.
 ROLE_RANK = {
     "train": 0,
+    "trainval": 0,
     "tune": 1,
     "pipeline": 2,
     "heldout_A1": 3,
@@ -19,6 +21,11 @@ ROLE_RANK = {
     "heldout_B": 5,
     "heldout_C": 6,
 }
+
+# A match removes the other copy only when one side is one of these.
+ANCHOR_ROLES = frozenset({"train", "trainval", "tune"})
+
+_CJK_OR_THAI = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]")
 
 
 class _UnionFind:
@@ -38,10 +45,47 @@ class _UnionFind:
 
 
 def _shingles(text: str, width: int) -> list[str]:
+    """Word shingles. Callers that know the script use `shingles_for`."""
     words = text.split()
     if len(words) < width:
         return [" ".join(words)] if words else [""]
     return [" ".join(words[i : i + width]) for i in range(len(words) - width + 1)]
+
+
+def script_mode(text: str, is_code: bool = False) -> str:
+    """`code`, `char` for Chinese, Japanese, and Thai, otherwise `word`."""
+    if is_code:
+        return "code"
+    chars = [ch for ch in str(text) if not ch.isspace()]
+    if not chars:
+        return "word"
+    share = sum(1 for ch in chars if _CJK_OR_THAI.match(ch)) / len(chars)
+    if share >= 0.5:
+        return "char"
+    return "word"
+
+
+def shingles_for(text: str, width: int, mode: str) -> list[str]:
+    """Word shingles, or character 5-grams for unspaced scripts and for code."""
+    raw = str(text or "")
+    if mode == "word":
+        return _shingles(raw, width)
+    if mode == "code":
+        collapsed = re.sub(r"\s+", " ", raw).strip()
+    else:
+        collapsed = re.sub(r"\s+", "", raw)
+    if len(collapsed) < width:
+        return [collapsed] if collapsed else [""]
+    return [collapsed[i : i + width] for i in range(len(collapsed) - width + 1)]
+
+
+def _jaccard(left: list[str], right: list[str]) -> float:
+    a, b = set(left), set(right)
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
 
 
 def minhash_pairs(
@@ -52,6 +96,7 @@ def minhash_pairs(
     seed: int,
     resume=None,
     resume_name: str = "minhash",
+    modes: list[str] | None = None,
 ) -> list[tuple[int, int]]:
     """Pairs whose estimated Jaccard index is at least `threshold`.
 
@@ -70,6 +115,10 @@ def minhash_pairs(
     for index, text in enumerate(texts):
         groups[text].append(index)
     unique = list(groups)
+    mode_of = {}
+    if modes is not None:
+        for text, mode in zip(texts, modes):
+            mode_of.setdefault(text, mode)
     sketch = MinHash(num_perm=num_perm, seed=seed)
     blank = sketch.hashvalues.copy()
     fingerprint = {
@@ -90,7 +139,8 @@ def minhash_pairs(
             print(f"resume {resume_name} at {start}/{len(unique)}", flush=True)
     for index in range(start, len(unique)):
         sketch.hashvalues = blank.copy()
-        sketch.update_batch(shingle.encode() for shingle in _shingles(unique[index], width))
+        pieces = shingles_for(unique[index], width, mode_of.get(unique[index], "word"))
+        sketch.update_batch(shingle.encode() for shingle in pieces)
         signatures[index] = sketch.hashvalues
         if resume is not None and index % 10000 == 0:
             signatures.flush()
@@ -219,6 +269,12 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
     seed = int(getattr(cfg, "seed", None) or cfg.get("seed", 1) if isinstance(cfg, dict) else getattr(cfg, "seed", 1))
     embed_fn = cfg["embed_fn"] if isinstance(cfg, dict) and "embed_fn" in cfg else getattr(cfg, "embed_fn", None)
 
+    roles = out["role"].astype(str).tolist()
+    group_ids = out["group_id"].astype(str).tolist() if "group_id" in out.columns else [""] * len(out)
+    item_ids = out["item_id"].astype(str).tolist() if "item_id" in out.columns else [str(i) for i in range(len(out))]
+    flags = out["is_code"].fillna(False).astype(bool).tolist() if "is_code" in out.columns else [False] * len(out)
+    langs = out["lang"].fillna("").astype(str).tolist() if "lang" in out.columns else [""] * len(out)
+    modes = [script_mode(text, flag) for text, flag in zip(texts, flags)]
     copy_pairs = minhash_pairs(
         texts,
         num_perm,
@@ -227,59 +283,151 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
         seed,
         resume=resume,
         resume_name="dedup_minhash",
+        modes=modes,
     )
-    if embed_fn is None:
-        embed_pairs: list[tuple[int, int]] = []
-    else:
-        vectors = np.asarray(embed_fn(texts), dtype=np.float64)
-        embed_pairs = embedding_pairs(vectors, cosine)
-
-    union = _UnionFind(len(out))
-    for left, right in copy_pairs + embed_pairs:
-        union.union(left, right)
-
-    clusters: dict[int, list[int]] = defaultdict(list)
-    for index in range(len(out)):
-        clusters[union.find(index)].append(index)
-
-    roles = out["role"].astype(str).tolist()
-    group_ids = out["group_id"].astype(str).tolist()
-    drop: list[int] = []
+    embed_pairs, embed_scores = _embed_pairs(out, texts, flags, langs, embed_fn, cosine, cfg)
     pair_counts: dict[str, dict[str, int]] = {"minhash": defaultdict(int), "embed": defaultdict(int)}
+    reported: list[dict] = []
+    drop_reason: dict[int, dict] = {}
     for method, pairs in (("minhash", copy_pairs), ("embed", embed_pairs)):
         for left, right in pairs:
             key = "|".join(sorted((roles[left], roles[right])))
             pair_counts[method][key] += 1
+            score = _pair_score(method, left, right, texts, modes, width, embed_scores)
+            reported.append(
+                {
+                    "item_id": item_ids[left],
+                    "matched_item_id": item_ids[right],
+                    "detector": method,
+                    "score": score,
+                    "roles": key,
+                }
+            )
+            victim = _victim(roles[left], roles[right])
+            if victim is None:
+                continue
+            index = left if victim == "left" else right
+            matched = right if victim == "left" else left
+            previous = drop_reason.get(index)
+            if previous is None or score > previous["score"]:
+                drop_reason[index] = {
+                    "item_id": item_ids[index],
+                    "matched_item_id": item_ids[matched],
+                    "detector": method,
+                    "score": score,
+                    "role": roles[index],
+                }
 
-    for members in clusters.values():
-        if len(members) == 1:
+    # Same-role copies share a group id. A kept row does not inherit a dropped row's id.
+    for left, right in copy_pairs + embed_pairs:
+        if left in drop_reason or right in drop_reason:
             continue
-        ranks = [(ROLE_RANK.get(roles[index], 99), index) for index in members]
-        keeper_rank = min(rank for rank, _ in ranks)
-        keepers = [index for rank, index in ranks if rank == keeper_rank]
-        # Same-role cluster: keep every row. Cross-role: keep the best role only.
-        distinct_roles = {roles[index] for index in members}
-        if len(distinct_roles) > 1:
-            keep = set(keepers)
-            drop.extend(index for index in members if index not in keep)
-        merged = min(group_ids[index] for index in members)
-        for index in members:
-            group_ids[index] = merged
+        if roles[left] != roles[right]:
+            continue
+        merged = min(group_ids[left], group_ids[right])
+        group_ids[left] = merged
+        group_ids[right] = merged
 
     out = out.copy()
     out["group_id"] = group_ids
-    kept = out.drop(index=drop).reset_index(drop=True)
+    out["status"] = "kept"
+    removed = out.iloc[sorted(drop_reason)].copy()
+    if not removed.empty:
+        removed["status"] = "dedup_removed"
+        removed["dedup_match"] = [drop_reason[index]["matched_item_id"] for index in sorted(drop_reason)]
+        removed["dedup_detector"] = [drop_reason[index]["detector"] for index in sorted(drop_reason)]
+        removed["dedup_score"] = [drop_reason[index]["score"] for index in sorted(drop_reason)]
+    kept = out.drop(index=list(drop_reason)).reset_index(drop=True)
     dropped_roles: dict[str, int] = defaultdict(int)
-    for index in drop:
-        dropped_roles[roles[index]] += 1
+    for reason in drop_reason.values():
+        dropped_roles[reason["role"]] += 1
     report = {
         "pairs": {method: dict(counts) for method, counts in pair_counts.items()},
         "dropped_per_role": dict(dropped_roles),
         "n_input": int(len(items)),
         "n_kept": int(len(kept)),
-        "n_dropped": int(len(drop)),
+        "n_dropped": int(len(drop_reason)),
+        "removed": list(drop_reason.values()),
+        "removed_frame": removed.reset_index(drop=True),
     }
     return kept, report
+
+
+def _victim(left_role: str, right_role: str) -> str | None:
+    """Which side a pair removes. Pipeline is never removed. Held-out pairs remove nothing."""
+    if left_role == "pipeline" or right_role == "pipeline":
+        return None
+    left_anchor = left_role in ANCHOR_ROLES
+    right_anchor = right_role in ANCHOR_ROLES
+    if left_anchor and right_anchor:
+        left_rank = ROLE_RANK.get(left_role, 99)
+        right_rank = ROLE_RANK.get(right_role, 99)
+        if left_rank < right_rank:
+            return "right"
+        if right_rank < left_rank:
+            return "left"
+        return None
+    if left_anchor and not right_anchor:
+        return "right"
+    if right_anchor and not left_anchor:
+        return "left"
+    return None
+
+
+def _pair_score(method, left, right, texts, modes, width, embed_scores) -> float:
+    if method == "embed":
+        return float(embed_scores.get((left, right), embed_scores.get((right, left), 0.0)))
+    return _jaccard(
+        shingles_for(texts[left], width, modes[left]),
+        shingles_for(texts[right], width, modes[right]),
+    )
+
+
+def _is_english_label(lang: str) -> bool:
+    return str(lang or "").strip().lower() in {"", "en", "eng", "english"}
+
+
+def _embed_pairs(frame, texts, flags, langs, embed_fn, cosine, cfg):
+    """English pairs use the English model. Other languages use the multilingual model.
+
+    Code rows are not paraphrase-matched. A missing language is treated as English
+    so callers that do not carry a language column keep the previous behaviour.
+    """
+    if embed_fn is None and not (isinstance(cfg, dict) and cfg.get("embed_fn_multilingual")):
+        return [], {}
+    multi = cfg.get("embed_fn_multilingual") if isinstance(cfg, dict) else None
+    multi_cosine = float(cfg.get("multilingual_cosine", cosine)) if isinstance(cfg, dict) else cosine
+    english_idx = [i for i, (flag, lang) in enumerate(zip(flags, langs)) if not flag and _is_english_label(lang)]
+    other_idx = [i for i, (flag, lang) in enumerate(zip(flags, langs)) if not flag and not _is_english_label(lang)]
+    pairs: list[tuple[int, int]] = []
+    scores: dict[tuple[int, int], float] = {}
+
+    def collect(indexes, fn, threshold):
+        if fn is None or len(indexes) < 2:
+            return
+        vectors = np.asarray(fn([texts[i] for i in indexes]), dtype=np.float64)
+        local = embedding_pairs(vectors, threshold)
+        # Scores for the pairs we keep, from the unit vectors.
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        norms[norms == 0] = 1.0
+        unit = vectors / norms
+        for left, right in local:
+            a, b = indexes[left], indexes[right]
+            if langs[a] != langs[b]:
+                continue
+            pairs.append((a, b) if a < b else (b, a))
+            scores[(a, b) if a < b else (b, a)] = float(unit[left] @ unit[right])
+
+    if embed_fn is not None:
+        collect(english_idx, embed_fn, cosine)
+    if multi is not None:
+        # Same-language pairs only: split the non-English rows by language.
+        by_lang: dict[str, list[int]] = defaultdict(list)
+        for index in other_idx:
+            by_lang[langs[index]].append(index)
+        for indexes in by_lang.values():
+            collect(indexes, multi, multi_cosine)
+    return pairs, scores
 
 
 def cross_role_group_ids(items: pd.DataFrame) -> list[str]:

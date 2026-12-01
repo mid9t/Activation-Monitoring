@@ -369,7 +369,10 @@ def select_pools(
     if embed_fn is not None:
         dedup_cfg["embed_fn"] = embed_fn
     items, dedup_report = dedup_across_roles(items, dedup_cfg, resume=resume)
+    removed = dedup_report.pop("removed_frame", None)
     notes["dedup"] = dedup_report
+    if removed is not None and len(removed):
+        items = pd.concat([items, removed], ignore_index=True)
     leftover = cross_role_group_ids(items)
     notes["cross_role_group_ids"] = leftover
 
@@ -520,6 +523,8 @@ def _drop_rates(items: pd.DataFrame, tokens: pd.DataFrame) -> dict:
 
 def acceptance(items: pd.DataFrame, tokens: pd.DataFrame, notes: dict, targets: dict) -> dict:
     """Stage 01 acceptance. A shortfall is a pass when it is listed with a reason."""
+    if "status" in items.columns:
+        items = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
     problems = []
     if notes.get("cross_role_group_ids"):
         problems.append("cross-role near-duplicates remain")
