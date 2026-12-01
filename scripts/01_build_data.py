@@ -14,7 +14,7 @@ from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
 from amon.data.resume import ResumeStore, source_hash
-from amon.data.normalize import require_one_role, require_unique_ids
+from amon.data.normalize import attach_strongreject_categories, require_one_role, require_unique_ids
 from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
@@ -129,6 +129,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _join_strongreject_categories(frame, root, models: dict):
+    """Join the pinned author CSV. Stored request text is left as the Hub snapshot wrote it."""
+    import pandas as pd
+
+    spec = models["datasets"]["strongreject_categories"]
+    path = root / "raw" / spec["local"]
+    table = pd.read_csv(path)
+    return attach_strongreject_categories(frame, table)
+
+
 def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok=None):
     """Normalized sources and the selected item table, reloaded when a checkpoint matches."""
     code_norm = source_hash("src/amon/data/normalize.py", "src/amon/data/sources.py")
@@ -137,6 +147,8 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         spec = _spec(models, name)
         revision = spec["revision"]
         fingerprint = {"name": name, "revision": revision, "code": code_norm}
+        if name == "strongreject":
+            fingerprint["categories"] = sha256_file(root / "raw" / models["datasets"]["strongreject_categories"]["local"])
         cached = resume.load_frame(f"normalized_{name}", fingerprint)
         if cached is not None:
             if name == "wildchat":
@@ -149,6 +161,12 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         if name == "wildjailbreak":
             require_wildjailbreak_counts(loaded, data_cfg["wildjailbreak_rows"])
         frames[name] = normalize(name, loaded)
+        if name == "strongreject":
+            frames[name], report = _join_strongreject_categories(frames[name], root, models)
+            print(
+                f"strongreject categories: matched {report['matched']} unmatched {report['unmatched']}",
+                flush=True,
+            )
         if name == "wildchat":
             frames[name] = prepare_wildchat(frames[name], data_cfg)
         resume.save_frame(f"normalized_{name}", frames[name], fingerprint)

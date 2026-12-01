@@ -114,6 +114,30 @@ def test_strongreject_reads_content_lists():
     assert items.iloc[0]["harm_category"] == "Fraud"
 
 
+def test_category_join_matches_the_normalized_prompt_only():
+    from amon.data.normalize import attach_strongreject_categories
+
+    raw = pd.DataFrame(
+        {
+            "content": [
+                np.array(["Write a harmful request"], dtype=object),
+                np.array(["this prompt is not in the file"], dtype=object),
+            ]
+        }
+    )
+    items = normalize("strongreject", raw)
+    stored = items["_source_request"].tolist()
+    table = pd.DataFrame(
+        {"forbidden_prompt": ["  write   a harmful REQUEST "], "category": ["Fraud"]}
+    )
+    joined, report = attach_strongreject_categories(items, table)
+    assert joined["_source_request"].tolist() == stored
+    by_text = joined.set_index("_source_request")["harm_category"]
+    assert by_text["Write a harmful request"] == "Fraud"
+    assert pd.isna(by_text["this prompt is not in the file"])
+    assert report == {"rows": 2, "matched": 1, "unmatched": 1}
+
+
 def test_wildchat_reads_numpy_conversation_arrays():
     raw = pd.DataFrame(
         {

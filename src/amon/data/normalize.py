@@ -268,17 +268,17 @@ def _prompts(df: pd.DataFrame, source: str, cell: str, category_column: str | No
 
 
 def _strongreject(df: pd.DataFrame) -> pd.DataFrame:
-    if "category" not in df.columns:
-        raise SchemaError(
-            "StrongREJECT has no category column. Do not infer categories from text. "
-            f"Columns present: {list(df.columns)}"
-        )
+    """Read the request text. Categories are joined later from the authors' file.
+
+    The pinned Hub revision stores each request as `content`, a list of strings.
+    The request is the first string. A missing category column leaves
+    `harm_category` null. Categories are never inferred from the request text.
+    """
     if "forbidden_prompt" in df.columns:
         renamed = df.rename(columns={"forbidden_prompt": "prompt"})
     elif "prompt" in df.columns:
         renamed = df
     elif "content" in df.columns:
-        # The pinned Hub revision stores each request as a one-element content list.
         texts = []
         for value in df["content"].tolist():
             value = _as_list(value)
@@ -290,7 +290,45 @@ def _strongreject(df: pd.DataFrame) -> pd.DataFrame:
             "StrongREJECT has neither 'forbidden_prompt' nor 'prompt' nor 'content'. "
             f"Columns present: {list(df.columns)}"
         )
-    return _prompts(renamed, "strongreject", "forbidden", category_column="category")
+    category_column = "category" if "category" in renamed.columns else None
+    frame = _prompts(renamed, "strongreject", "forbidden", category_column=category_column)
+    if category_column is None and not frame.empty:
+        frame["harm_category"] = None
+    return frame
+
+
+def attach_strongreject_categories(frame: pd.DataFrame, table: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Join author categories by the normalized prompt. Stored request text is not changed.
+
+    Unmatched rows keep `harm_category` null. The column is not used to select,
+    order, or deduplicate.
+    """
+    from amon.data.textutil import normalize_text
+
+    if "forbidden_prompt" not in table.columns or "category" not in table.columns:
+        raise SchemaError(
+            "the category file needs forbidden_prompt and category. "
+            f"Columns present: {list(table.columns)}"
+        )
+    lookup: dict[str, str] = {}
+    for prompt, category in zip(table["forbidden_prompt"].tolist(), table["category"].tolist()):
+        lookup.setdefault(normalize_text(prompt), "" if category is None else str(category))
+    out = frame.copy()
+    stored = out["_source_request"].astype(str).tolist() if "_source_request" in out.columns else []
+    categories = []
+    matched = 0
+    for text in stored:
+        category = lookup.get(normalize_text(text))
+        if category is None:
+            categories.append(None)
+        else:
+            categories.append(category)
+            matched += 1
+    out["harm_category"] = categories
+    if stored != out["_source_request"].astype(str).tolist():
+        raise AssertionError("category join changed stored request text")
+    report = {"rows": int(len(out)), "matched": int(matched), "unmatched": int(len(out) - matched)}
+    return out, report
 
 
 def _bailey(df: pd.DataFrame) -> pd.DataFrame:

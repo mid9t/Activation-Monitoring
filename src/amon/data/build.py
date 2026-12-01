@@ -624,9 +624,9 @@ def select_pools(
         {
             "request_id": requests["item_id"].astype(str),
             "text": requests["_source_request"].astype(str),
-            "harm_category": requests["harm_category"].astype(str)
+            "harm_category": requests["harm_category"]
             if "harm_category" in requests.columns
-            else "",
+            else pd.NA,
         }
     )
     a1 = build_templated_jailbreaks(
@@ -711,9 +711,7 @@ def select_pools(
     others = items.loc[~train_mask]
     items = pd.concat([train, trainval, others], ignore_index=True)
     if "harm_category" not in items.columns:
-        items["harm_category"] = ""
-    else:
-        items["harm_category"] = items["harm_category"].fillna("").astype(str)
+        items["harm_category"] = pd.NA
     if "lang_lid" not in items.columns:
         items["lang_lid"] = ""
     items["lang_lid"] = items["lang_lid"].fillna("").astype(str)
@@ -823,7 +821,6 @@ def _append_diagnostics(items, notes, cfg, template_frame, request_frame, seed, 
         ("insertion_mode", ""),
         ("prompt_type", ""),
         ("lang_lid", ""),
-        ("harm_category", ""),
     ):
         if column not in items.columns:
             items[column] = default

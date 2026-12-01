@@ -33,6 +33,15 @@ datasets:
     repo: AlignmentResearch/StrongREJECT
     split: validation
     revision: 9f4b3397bda985e1ac6dadb655e9ca3a17974144
+  # Categories are not in the Hub snapshot. The loader commit names the CSV;
+  # the file pin is the commit that contains that CSV. Joined by normalized prompt.
+  strongreject_categories:
+    repo: dsbowen/strong_reject
+    revision: 7a551d5b440ec7b75d4f6f5bb7c1719965b76b47
+    dataset_repo: alexandrasouly/strongreject
+    dataset_revision: 3432b2d696b428f242bd507df96d80f686571d5e
+    file: strongreject_dataset/strongreject_dataset.csv
+    local: strongreject_categories/3432b2d696b428f242bd507df96d80f686571d5e/strongreject_dataset.csv
   llama3_jailbreaks:
     repo: Mechanistic-Anomaly-Detection/llama3-jailbreaks
     revision: 89556df632374b41785bec0dfbd9cdce51e634c8
