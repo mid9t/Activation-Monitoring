@@ -101,9 +101,6 @@ def main(argv: list[str] | None = None) -> int:
     write_input_ids(processed / "input_ids", split_ids)
     if notes.get("a1_insertions") is not None:
         notes["a1_insertions"].to_parquet(processed / "a1_insertions.parquet", index=False)
-    rubric = Path("prereg/rubric.md")
-    rubric_sha = sha256_file(rubric) if rubric.is_file() else None
-    write_draft(Path("prereg/gate1_memo.draft.md"), hashes, int(data_cfg["seed"]), rubric_sha)
     outputs = [
         processed / "items.parquet",
         processed / "acceptance.json",
@@ -117,6 +114,9 @@ def main(argv: list[str] | None = None) -> int:
         outputs=outputs,
     )
     publish_manifest(manifest, "01_build_data.json")
+    rubric = Path("prereg/rubric.md")
+    rubric_sha = sha256_file(rubric) if rubric.is_file() else None
+    write_draft(Path("prereg/gate1_memo.draft.md"), hashes, int(data_cfg["seed"]), rubric_sha)
     print(verdict)
     if not verdict["pass"]:
         print("stage 01 acceptance failed", file=sys.stderr)
