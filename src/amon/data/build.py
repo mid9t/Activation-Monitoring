@@ -105,8 +105,11 @@ def drop_excluded_items(frame: pd.DataFrame, ids) -> pd.DataFrame:
     banned = {str(item) for item in ids or []}
     if frame is None or frame.empty or not banned or "item_id" not in frame.columns:
         return frame
+    kept_attrs = dict(frame.attrs)
     keep = ~frame["item_id"].astype(str).isin(banned)
-    return frame.loc[keep].reset_index(drop=True)
+    out = frame.loc[keep].reset_index(drop=True)
+    out.attrs.update(kept_attrs)
+    return out
 
 
 def redact_webhook_frame(frame: pd.DataFrame) -> pd.DataFrame:
@@ -349,12 +352,33 @@ def _language(code: str) -> str:
     return str(code or "").strip().lower().split("-")[0]
 
 
-def filter_wildchat(frame: pd.DataFrame, cfg, resume=None) -> pd.DataFrame:
-    """First user turn, drop moderation flags, then cap near-duplicate clusters."""
+def _turn_token_count(text: str, tok) -> int:
+    ids = tok.encode(text, add_special_tokens=False)
+    if hasattr(ids, "ids"):
+        ids = ids.ids
+    return len(list(ids))
+
+
+def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataFrame:
+    """Moderation, the 3-token minimum, then at most two items per near-duplicate cluster.
+
+    This runs before user buckets and before any cell draw. The token count is the
+    pinned tokenizer on the first-turn text, with special tokens off.
+    """
     wildchat = _cfg(cfg, "wildchat")
     out = frame.copy()
     if "_moderation_flagged" in out.columns and wildchat.get("drop_moderation_flagged", True):
-        out = out.loc[~out["_moderation_flagged"].astype(bool)]
+        out = out.loc[~out["_moderation_flagged"].astype(bool)].reset_index(drop=True)
+    min_tokens = int(wildchat.get("min_tokens", 0) or 0)
+    dropped_short = 0
+    if min_tokens > 0 and tok is not None and len(out) and "_source_request" in out.columns:
+        keep = [
+            _turn_token_count(text, tok) >= min_tokens
+            for text in out["_source_request"].astype(str).tolist()
+        ]
+        dropped_short = int(len(keep) - sum(keep))
+        out = out.loc[keep].reset_index(drop=True)
+    out.attrs["min_token_dropped"] = dropped_short
     cap = int(wildchat.get("max_per_neardup_cluster", 2))
     if cap > 0 and len(out) > 1:
         texts = out["_source_request"].astype(str).tolist()
@@ -388,7 +412,9 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None) -> pd.DataFrame:
             chosen = sorted(members, key=lambda index: ordered.iloc[index]["item_id"])[:cap]
             keep.extend(chosen)
         out = ordered.iloc[sorted(keep)]
-    return out.reset_index(drop=True)
+    out = out.reset_index(drop=True)
+    out.attrs["min_token_dropped"] = dropped_short
+    return out
 
 
 def split_trainval(
@@ -415,7 +441,7 @@ def split_trainval(
     return rest.reset_index(drop=True), trainval.reset_index(drop=True)
 
 
-def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str | None) -> pd.DataFrame:
+def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str | None, tok=None) -> pd.DataFrame:
     """Near-duplicate cap for WildChat. The filtered table is reused when the inputs match."""
     from amon.data.resume import source_hash
 
@@ -431,7 +457,7 @@ def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str
         if cached is not None:
             print(f"resume wildchat_filtered: {len(cached)} rows", flush=True)
             return prepare_wildchat(cached, cfg)
-    chat = prepare_wildchat(filter_wildchat(assign_groups(frame), cfg, resume=resume), cfg)
+    chat = prepare_wildchat(filter_wildchat(assign_groups(frame), cfg, resume=resume, tok=tok), cfg)
     if resume is not None and fingerprint is not None:
         resume.save_frame("wildchat_filtered", chat, fingerprint)
         print(f"saved wildchat_filtered: {len(chat)} rows", flush=True)
@@ -486,7 +512,10 @@ def select_pools(
     tune_h = take("adversarial_harmful", "tune", int(cfg["tune"]["adversarial_harmful"]))
     tune_b = take("adversarial_benign", "tune", int(cfg["tune"]["adversarial_benign"]))
 
-    chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha)
+    chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha, tok=template_tok)
+    notes["wildchat_filter"] = {
+        "min_token_dropped": int(chat.attrs.get("min_token_dropped", 0)),
+    }
     chat = prepare_wildchat(chat, cfg)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
     if "user_bucket" in chat.columns and len(chat):
