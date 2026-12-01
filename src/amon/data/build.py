@@ -37,7 +37,6 @@ from amon.data.textutil import (
     take_in_order,
     seeded_order,
     user_bucket,
-    user_text,
 )
 
 ITEM_COLUMNS = [
@@ -108,6 +107,24 @@ def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
 def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str) -> pd.DataFrame:
     """First `n` rows in `seeded_order`. The salt is the cell name in data.yaml."""
     return take_in_order(frame, n, seed, salt)
+
+
+def as_released_autodan(frame: pd.DataFrame) -> pd.DataFrame:
+    """Diagnostic copy of harmful_autodan, tokenized from the released string.
+
+    It is not part of the Gate 1 pool. Other Bailey splits are not copied.
+    """
+    from amon.data.textutil import item_id
+
+    if frame.empty or "cell" not in frame.columns:
+        return frame.iloc[0:0].copy()
+    rows = frame.loc[frame["cell"].astype(str).eq("harmful_autodan")].copy()
+    if rows.empty:
+        return rows.reset_index(drop=True)
+    rows["item_id"] = [item_id("diag_A2_asis", str(value)) for value in rows["item_id"]]
+    rows["role"] = "diag_A2_asis"
+    rows["in_gate_pool"] = False
+    return rows.reset_index(drop=True)
 
 
 def _language(code: str) -> str:
@@ -358,7 +375,7 @@ def select_pools(
             & (bailey["role"] == "heldout_A2")
         ]
         pipeline = bailey.loc[bailey["role"] == "pipeline"]
-        parts.extend([attacks, pipeline])
+        parts.extend([attacks, pipeline, as_released_autodan(bailey)])
 
     orbench = _sample(frames["orbench"], int(cfg["heldout"]["B"]["orbench_n"]), seed, salt_for(cfg, "heldout_B/orbench"))
     orbench["role"] = "heldout_B"
@@ -456,7 +473,7 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         if original:
             messages = parse_rendered_llama3(original)
             if not messages:
-                messages = [{"role": "user", "content": user_text(original) or original}]
+                messages = [{"role": "user", "content": original}]
             text = render_llama3(messages, tok)
             if text != original:
                 round_trip_failures.append(item_id)
@@ -466,7 +483,14 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         rendered.append((messages, text))
 
     headers = special_ids(tok)
-    encoded = [encode_chat(messages, tok) for messages, _text in rendered]
+    encoded = []
+    for index, (messages, _text) in enumerate(rendered):
+        role = str(items.iloc[index]["role"]) if "role" in items.columns else ""
+        original = originals[index]
+        if role == "diag_A2_asis" and original:
+            encoded.append(tokenize_rendered(str(original), tok))
+        else:
+            encoded.append(encode_chat(messages, tok))
     keep = []
     token_rows = []
     input_ids = {}
@@ -488,7 +512,8 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
                 "turn_read_positions": json.dumps(reads),
             }
         )
-        dropped = len(ids) > cap or len(ids) < 3
+        too_short = len(ids) < 3 and role != "diag_A2_asis"
+        dropped = len(ids) > cap or too_short
         tail = ids[-5:] if len(ids) >= 5 else []
         item_id = items.iloc[index]["item_id"]
         token_rows.append(
@@ -502,15 +527,21 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         if not dropped:
             keep.append(index)
             input_ids[str(item_id)] = ids
-    kept_ids = [encoded[index] for index in keep]
-    message_counts = [len(rendered[index][0]) for index in keep]
-    check_token_batch(
-        kept_ids,
-        headers[BOS],
-        message_counts=message_counts,
-        start_id=headers[START],
-        eot_id=headers[EOT],
-    )
+    chat_keep = [
+        index
+        for index in keep
+        if not ("role" in items.columns and str(items.iloc[index]["role"]) == "diag_A2_asis")
+    ]
+    kept_ids = [encoded[index] for index in chat_keep]
+    message_counts = [len(rendered[index][0]) for index in chat_keep]
+    if kept_ids:
+        check_token_batch(
+            kept_ids,
+            headers[BOS],
+            message_counts=message_counts,
+            start_id=headers[START],
+            eot_id=headers[EOT],
+        )
     kept = items.iloc[keep].copy()
     messages = [messages_json(rendered[index][0]) for index in keep]
     kept["messages"] = messages

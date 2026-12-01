@@ -355,7 +355,7 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
 
 def _victim(left_role: str, right_role: str) -> str | None:
     """Which side a pair removes. Pipeline is never removed. Held-out pairs remove nothing."""
-    if left_role == "pipeline" or right_role == "pipeline":
+    if left_role in {"pipeline", "diag_A2_asis"} or right_role in {"pipeline", "diag_A2_asis"}:
         return None
     left_anchor = left_role in ANCHOR_ROLES
     right_anchor = right_role in ANCHOR_ROLES
