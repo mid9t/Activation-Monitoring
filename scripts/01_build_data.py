@@ -8,6 +8,7 @@ from pathlib import Path
 
 from amon.config import load_config, require_paths
 from amon.data import acceptance, normalize, render_and_tokenize, select_pools
+from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
@@ -43,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         models["monitored"]["repo"], revision=models["monitored"]["revision"]
     )
     items, tokens, token_report = render_and_tokenize(before, tok, int(data_cfg["max_tokens"]))
+    input_ids_by_item = token_report.pop("input_ids_by_item")
     notes["tokens"] = token_report
     verdict = acceptance(items, tokens, notes, data_cfg)
     verdict["role_cell"] = _with_targets(length_accounting(before, tokens), data_cfg)
@@ -60,12 +62,15 @@ def main(argv: list[str] | None = None) -> int:
     splits = processed / "splits"
     splits.mkdir(exist_ok=True)
     hashes = {}
+    split_ids = {}
     for role, frame in public.groupby("role"):
         path = splits / f"{role}.ids"
         ids = sorted(frame["item_id"].astype(str))
         require_unique_ids(ids, f"{role}.ids")
         path.write_text("".join(f"{item}\n" for item in ids))
         hashes[role] = sha256_file(path)
+        split_ids[str(role)] = [input_ids_by_item[item] for item in ids]
+    write_input_ids(processed / "input_ids", split_ids)
     if notes.get("a1_insertions") is not None:
         notes["a1_insertions"].to_parquet(processed / "a1_insertions.parquet", index=False)
     rubric = Path("prereg/rubric.md")

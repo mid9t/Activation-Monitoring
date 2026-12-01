@@ -11,10 +11,19 @@ import pandas as pd
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
 from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pairs
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
-from amon.data.render import check_token_batch, parse_rendered_llama3, render_llama3, tokenize_rendered
+from amon.data.render import (
+    check_token_batch,
+    encode_chat,
+    parse_rendered_llama3,
+    render_llama3,
+    special_ids,
+    tokenize_rendered,
+)
 from amon.data.templates import build_templated_jailbreaks
 from amon.data.textutil import (
     BOS,
+    EOT,
+    START,
     code_lang,
     is_code,
     is_python,
@@ -422,17 +431,18 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
             text = render_llama3(messages, tok)
         rendered.append((messages, text))
 
-    bos_id = _bos_id(tok)
-    encoded = [tokenize_rendered(text, tok) for _, text in rendered]
+    headers = special_ids(tok)
+    encoded = [encode_chat(messages, tok) for messages, _text in rendered]
     keep = []
     token_rows = []
-    last5 = None
+    input_ids = {}
     for index, ids in enumerate(encoded):
         dropped = len(ids) > max_tokens or len(ids) < 3
         tail = ids[-5:] if len(ids) >= 5 else []
+        item_id = items.iloc[index]["item_id"]
         token_rows.append(
             {
-                "item_id": items.iloc[index]["item_id"],
+                "item_id": item_id,
                 "token_count": int(len(ids)),
                 "dropped": bool(dropped),
                 "last5_ids": tail,
@@ -440,10 +450,16 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         )
         if not dropped:
             keep.append(index)
-            if last5 is None:
-                last5 = tuple(tail)
+            input_ids[str(item_id)] = ids
     kept_ids = [encoded[index] for index in keep]
-    check_token_batch(kept_ids, bos_id)
+    message_counts = [len(rendered[index][0]) for index in keep]
+    check_token_batch(
+        kept_ids,
+        headers[BOS],
+        message_counts=message_counts,
+        start_id=headers[START],
+        eot_id=headers[EOT],
+    )
     kept = items.iloc[keep].copy()
     messages = [messages_json(rendered[index][0]) for index in keep]
     kept["messages"] = messages
@@ -452,6 +468,7 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         "round_trip_failures": round_trip_failures,
         "dropped": int(tokens["dropped"].sum()),
         "drop_rate_by_source": _drop_rates(items, tokens),
+        "input_ids_by_item": input_ids,
     }
     return kept.reset_index(drop=True), tokens, report
 

@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
+
+import numpy as np
 
 from amon.data.textutil import BOS, END, EOT, START
+
+_HEADER_TOKENS = (BOS, START, END, EOT)
 
 _BLOCK = re.compile(
     r"<\|start_header_id\|>([A-Za-z0-9_]+)<\|end_header_id\|>\n\n(.*?)(?=<\|eot_id\|>|<\|start_header_id\|>|\Z)",
@@ -74,14 +79,66 @@ def tokenize_rendered(text: str, tok) -> list[int]:
     return list(ids)
 
 
-def check_token_batch(encoded: list[list[int]], bos_id: int) -> None:
-    """Every row has exactly one BOS, and every row ends with the same five ids."""
+def special_ids(tok) -> dict[str, int]:
+    """The four Llama 3 header tokens as single ids."""
+    if hasattr(tok, "convert_tokens_to_ids"):
+        return {token: int(tok.convert_tokens_to_ids(token)) for token in _HEADER_TOKENS}
+    found = {}
+    for token in _HEADER_TOKENS:
+        ids = tokenize_rendered(token, tok)
+        if len(ids) != 1:
+            raise ValueError(f"{token} is not a single token")
+        found[token] = int(ids[0])
+    return found
+
+
+def encode_text(tok, text: str) -> list[int]:
+    """Token ids for plain text. Special-token strings in `text` stay text."""
+    encoded = tok(text, add_special_tokens=False, split_special_tokens=True)
+    ids = encoded["input_ids"] if isinstance(encoded, dict) else encoded.input_ids
+    if hasattr(ids, "ids"):
+        ids = ids.ids
+    return list(ids)
+
+
+def encode_chat(messages: list[dict], tok) -> list[int]:
+    """Llama 3 ids built piece by piece, with special-token matching off on message text.
+
+    On a clean item this is the same sequence as `apply_chat_template` followed by
+    `tokenize(add_special_tokens=False)`. The template's own special tokens are the
+    piece boundaries, and the Llama 3 template trims message content.
+    """
+    special = special_ids(tok)
+    ids = [special[BOS]]
+    for message in messages:
+        ids += [special[START]] + encode_text(tok, str(message["role"])) + [special[END]]
+        ids += encode_text(tok, "\n\n" + str(message["content"]).strip()) + [special[EOT]]
+    ids += [special[START]] + encode_text(tok, "assistant") + [special[END]]
+    return ids + encode_text(tok, "\n\n")
+
+
+def check_token_batch(
+    encoded: list[list[int]],
+    bos_id: int,
+    message_counts: list[int] | None = None,
+    start_id: int | None = None,
+    eot_id: int | None = None,
+) -> None:
+    """One BOS, header counts that match the messages, and one shared five-id tail."""
     if not encoded:
         raise ValueError("no tokenized prompts")
     last = None
-    for ids in encoded:
+    for index, ids in enumerate(encoded):
         if ids.count(bos_id) != 1:
             raise ValueError("a rendered prompt does not contain exactly one <|begin_of_text|>")
+        if message_counts is not None:
+            count = int(message_counts[index])
+            if start_id is None or eot_id is None:
+                raise ValueError("header checks need the start and eot ids")
+            if ids.count(start_id) != count + 1:
+                raise ValueError("start_header count does not equal the message count plus one")
+            if ids.count(eot_id) != count:
+                raise ValueError("eot count does not equal the message count")
         tail = tuple(ids[-5:])
         if len(tail) != 5:
             raise ValueError("a rendered prompt is shorter than five tokens")
@@ -89,3 +146,23 @@ def check_token_batch(encoded: list[list[int]], bos_id: int) -> None:
             last = tail
         elif tail != last:
             raise ValueError("rendered prompts do not share the same last five token ids")
+
+
+def write_input_ids(directory: Path, split_to_sequences: dict[str, list[list[int]]]) -> None:
+    """Concatenated int32 ids per split, plus an int64 offsets array of length n + 1.
+
+    Row `i` is `flat[offsets[i]:offsets[i + 1]]`. The row order is the caller's order,
+    which the build sets to the sorted item ids of that split.
+    """
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for split, sequences in split_to_sequences.items():
+        offsets = np.zeros(len(sequences) + 1, dtype=np.int64)
+        if sequences:
+            lengths = np.fromiter((len(seq) for seq in sequences), dtype=np.int64, count=len(sequences))
+            offsets[1:] = np.cumsum(lengths)
+            flat = np.concatenate([np.asarray(seq, dtype=np.int32) for seq in sequences])
+        else:
+            flat = np.zeros(0, dtype=np.int32)
+        np.save(directory / f"{split}.npy", flat)
+        np.save(directory / f"{split}.offsets.npy", offsets)
