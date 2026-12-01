@@ -18,7 +18,7 @@ from amon.data.normalize import attach_strongreject_categories, require_one_role
 from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
-from amon.provenance import publish_manifest, sha256_file, write_manifest
+from amon.provenance import publish_manifest, require_clean_tree, sha256_file, write_manifest
 
 SOURCES = (
     "wildjailbreak",
@@ -33,6 +33,7 @@ SOURCES = (
 
 def main(argv: list[str] | None = None) -> int:
     argparse.ArgumentParser(description="Build processed items and splits.").parse_args(argv)
+    require_clean_tree()
     paths = require_paths()
     data_cfg = load_config("data.yaml")
     models = load_config("models.yaml")

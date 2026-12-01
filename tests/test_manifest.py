@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from amon.provenance import DirtyTreeError, git_state, publish_manifest, refuse_dirty_inputs, write_manifest
+from amon.provenance import (
+    DirtyTreeError,
+    git_state,
+    publish_manifest,
+    refuse_dirty_inputs,
+    require_clean_tree,
+    write_manifest,
+)
 
 
 def _git(root: Path, *args: str) -> None:
@@ -37,6 +44,22 @@ def test_write_manifest_records_a_dirty_tree(tmp_path, monkeypatch):
     assert recorded["inputs"] == {"tracked.txt": recorded["inputs"]["tracked.txt"]}
     assert recorded["outputs"] == {}
     assert recorded["smoke"] is False
+
+
+def test_build_refuses_a_dirty_tree(tmp_path, monkeypatch):
+    monkeypatch.delenv("AMON_GIT_COMMIT", raising=False)
+    monkeypatch.delenv("AMON_GIT_DIRTY", raising=False)
+    _git(tmp_path, "init")
+    _git(tmp_path, "config", "user.email", "test@example.com")
+    _git(tmp_path, "config", "user.name", "Test")
+    tracked = tmp_path / "tracked.txt"
+    tracked.write_text("clean\n")
+    _git(tmp_path, "add", "tracked.txt")
+    _git(tmp_path, "commit", "-m", "init")
+    require_clean_tree(tmp_path)
+    (tmp_path / "notes.md").write_text("untracked\n")
+    with pytest.raises(SystemExit, match="not clean"):
+        require_clean_tree(tmp_path)
 
 
 def test_git_state_reads_the_env_when_git_is_missing(monkeypatch):

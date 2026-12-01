@@ -81,6 +81,14 @@ def git_state(cwd: Path | None = None) -> dict:
     return {"commit": head.stdout.strip(), "dirty": dirty, "error": None}
 
 
+def require_clean_tree(cwd: Path | None = None) -> None:
+    """Stage 01 will not start while `git status --porcelain` has anything to show."""
+    state = git_state(cwd)
+    if state.get("error") or not state.get("commit") or state.get("dirty"):
+        detail = state.get("error") or ("dirty" if state.get("dirty") else "no commit")
+        raise SystemExit(f"refusing to build from a tree that is not clean ({detail})")
+
+
 def data_rel(path: Path) -> str:
     """Path relative to $AMON_DATA, with forward slashes. The same key matches on the Volume and the Mac."""
     root = os.environ.get("AMON_DATA")
