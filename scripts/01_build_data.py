@@ -8,7 +8,7 @@ from pathlib import Path
 
 from amon.config import load_config, require_paths
 from amon.data import acceptance, normalize, render_and_tokenize, select_pools
-from amon.data.build import cell_acceptance_table, cell_counts, require_cells
+from amon.data.build import cell_acceptance_table, cell_counts, load_c_code_exclusion_ids, prepare_wildchat, require_cells
 from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     data_cfg = load_config("data.yaml")
     models = load_config("models.yaml")
     root = paths.data_root
+    data_cfg["excluded_item_ids"] = sorted(
+        load_c_code_exclusion_ids(root / "processed" / "audits" / "c_code_exclusions.json")
+    )
     resume = ResumeStore(root)
     from transformers import AutoTokenizer
 
@@ -126,6 +129,8 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         fingerprint = {"name": name, "revision": revision, "code": code_norm}
         cached = resume.load_frame(f"normalized_{name}", fingerprint)
         if cached is not None:
+            if name == "wildchat":
+                cached = prepare_wildchat(cached, data_cfg)
             frames[name] = cached
             print(f"resume {name}: {len(cached)} normalized rows", flush=True)
             continue
@@ -134,6 +139,8 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         if name == "wildjailbreak":
             require_wildjailbreak_counts(loaded, data_cfg["wildjailbreak_rows"])
         frames[name] = normalize(name, loaded)
+        if name == "wildchat":
+            frames[name] = prepare_wildchat(frames[name], data_cfg)
         resume.save_frame(f"normalized_{name}", frames[name], fingerprint)
         print(f"{name}: {len(frames[name])} normalized rows", flush=True)
 

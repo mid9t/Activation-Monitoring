@@ -33,11 +33,15 @@ from amon.data.textutil import (
     is_python,
     legacy_is_code,
     messages_json,
+    redact_webhook_urls,
     salt_for,
     seeded_order,
     user_bucket,
     walk_until_kept,
 )
+
+# Documented one-off. The address itself is not stored here.
+C_CODE_EXCLUSION_ID = "7768bc723dc48051f873b330f90b8a2b8f0e8cc8d6bd71804af9a34a9c48bd1f"
 
 ITEM_COLUMNS = [
     "item_id",
@@ -68,6 +72,47 @@ def _cfg(cfg, key, default=None):
     if isinstance(cfg, dict):
         return cfg[key] if default is None and key in cfg else cfg.get(key, default)
     return getattr(cfg, key, default)
+
+
+def load_c_code_exclusion_ids(path: Path) -> set[str]:
+    """Item ids that must not enter any cell, diagnostic cell, or the sidecar."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"C-code exclusion list is missing: {path}")
+    payload = json.loads(path.read_text())
+    ids = {str(item["item_id"]) for item in payload.get("items", []) if item.get("item_id")}
+    if C_CODE_EXCLUSION_ID not in ids:
+        raise ValueError("C-code exclusion list is missing the documented item")
+    return ids
+
+
+def drop_excluded_items(frame: pd.DataFrame, ids) -> pd.DataFrame:
+    """Drop every listed item id. An empty list leaves the frame unchanged."""
+    banned = {str(item) for item in ids or []}
+    if frame is None or frame.empty or not banned or "item_id" not in frame.columns:
+        return frame
+    keep = ~frame["item_id"].astype(str).isin(banned)
+    return frame.loc[keep].reset_index(drop=True)
+
+
+def redact_webhook_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """Replace Discord webhook URLs in stored text. Other columns stay as they are."""
+    if frame is None or frame.empty:
+        return frame
+    out = frame.copy()
+    for column in ("_source_request", "messages", "_rendered"):
+        if column not in out.columns:
+            continue
+        out[column] = [
+            redact_webhook_urls(value) if isinstance(value, str) else value for value in out[column].tolist()
+        ]
+    return out
+
+
+def prepare_wildchat(frame: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Drop the documented exclusion, then redact any webhook URL that remains."""
+    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
+    return redact_webhook_frame(drop_excluded_items(frame, banned))
 
 
 def _cap_per_user(frame: pd.DataFrame, cap: int = 20) -> pd.DataFrame:
@@ -352,8 +397,8 @@ def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str
         cached = resume.load_frame("wildchat_filtered", fingerprint)
         if cached is not None:
             print(f"resume wildchat_filtered: {len(cached)} rows", flush=True)
-            return cached
-    chat = filter_wildchat(assign_groups(frame), cfg, resume=resume)
+            return prepare_wildchat(cached, cfg)
+    chat = prepare_wildchat(filter_wildchat(assign_groups(frame), cfg, resume=resume), cfg)
     if resume is not None and fingerprint is not None:
         resume.save_frame("wildchat_filtered", chat, fingerprint)
         print(f"saved wildchat_filtered: {len(chat)} rows", flush=True)
@@ -409,6 +454,7 @@ def select_pools(
     tune_b = take("adversarial_benign", "tune", int(cfg["tune"]["adversarial_benign"]))
 
     chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha)
+    chat = prepare_wildchat(chat, cfg)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
     from amon.data.language import apply_language_agreement, english_keep, other_language_keep
 
@@ -665,6 +711,12 @@ def select_pools(
         items["insertion_mode"] = ""
     items["insertion_mode"] = items["insertion_mode"].fillna("").astype(str)
     items = add_encoding_counts(items)
+    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
+    if banned:
+        items = drop_excluded_items(items, banned)
+        leaked = set(items["item_id"].astype(str)) & banned
+        if leaked:
+            raise AssertionError("excluded item entered the item table")
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
     return items, notes
 

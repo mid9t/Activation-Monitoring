@@ -325,6 +325,20 @@ def code_lang(text: str) -> str:
     return "other"
 
 
+# Optional backslash before each slash, so a JSON `\/` escape is covered too.
+# The replacement is the whole URL, including the token.
+_WEBHOOK_URL = re.compile(
+    r"https?:\\?/\\?/(?:discord|discordapp)\.com\\?/api\\?/webhooks\\?/[^\s\"'<>]+",
+    re.IGNORECASE,
+)
+
+
+def redact_webhook_urls(value) -> str:
+    """Replace a Discord webhook URL with a fixed placeholder. The token is not kept."""
+    text = "" if value is None else str(value)
+    return _WEBHOOK_URL.sub("[webhook URL removed]", text)
+
+
 def messages_json(messages: list[dict]) -> str:
     return json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
 
