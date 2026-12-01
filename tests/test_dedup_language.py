@@ -114,3 +114,14 @@ def test_dedup_report_fields():
     assert removed["matched_item_id"] == "t"
     assert removed["detector"] == "minhash"
     assert removed["score"] >= 0.5
+
+
+def test_cosine_lsh_repeats_under_the_study_seed():
+    import numpy as np
+
+    from amon.data.dedup import _cosine_lsh_pairs
+
+    rng = np.random.default_rng(1)
+    unit = rng.normal(size=(30, 8))
+    unit /= np.linalg.norm(unit, axis=1, keepdims=True)
+    assert _cosine_lsh_pairs(unit, 0.5, 20261026) == _cosine_lsh_pairs(unit, 0.5, 20261026)

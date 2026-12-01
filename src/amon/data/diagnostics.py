@@ -158,7 +158,7 @@ def filler_collisions(filler: str, texts: list[str], dedup_cfg: dict) -> list[in
         num_perm=int(dedup_cfg["minhash_perm"]),
         threshold=float(dedup_cfg["jaccard"]),
         width=int(dedup_cfg["minhash_shingle_words"]),
-        seed=int(dedup_cfg.get("seed", 0)),
+        seed=int(dedup_cfg["seed"]),
     )
     return sorted({right if left == 0 else left for left, right in pairs if left == 0 or right == 0} - {0})
 

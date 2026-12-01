@@ -209,7 +209,7 @@ def _confirm_bucket(members: np.ndarray, signatures: np.ndarray, threshold: floa
     return found
 
 
-def embedding_pairs(vectors: np.ndarray, threshold: float) -> list[tuple[int, int]]:
+def embedding_pairs(vectors: np.ndarray, threshold: float, seed: int) -> list[tuple[int, int]]:
     """Pairs with cosine similarity at least `threshold`. Exact when n is small; LSH otherwise."""
     vectors = np.asarray(vectors, dtype=np.float64)
     if len(vectors) == 0:
@@ -221,12 +221,15 @@ def embedding_pairs(vectors: np.ndarray, threshold: float) -> list[tuple[int, in
         sims = unit @ unit.T
         rows, cols = np.where(np.triu(sims, k=1) >= threshold)
         return list(zip(rows.tolist(), cols.tolist()))
-    return _cosine_lsh_pairs(unit, threshold)
+    return _cosine_lsh_pairs(unit, threshold, seed)
 
 
-def _cosine_lsh_pairs(unit: np.ndarray, threshold: float) -> list[tuple[int, int]]:
-    """Random-projection buckets. High cosine pairs land in a shared bucket with high probability."""
-    rng = np.random.default_rng(0)
+def _cosine_lsh_pairs(unit: np.ndarray, threshold: float, seed: int) -> list[tuple[int, int]]:
+    """Random-projection buckets. High cosine pairs land in a shared bucket with high probability.
+
+    The projections use the study seed. They are not a separate seed-0 draw.
+    """
+    rng = np.random.default_rng(int(seed))
     n_tables = 8
     n_bits = 8
     pairs: set[tuple[int, int]] = set()
@@ -266,7 +269,7 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
     num_perm = int(getattr(cfg, "minhash_perm", None) or cfg["minhash_perm"])
     jaccard = float(getattr(cfg, "jaccard", None) or cfg["jaccard"])
     cosine = float(getattr(cfg, "embed_cosine", None) or cfg["embed_cosine"])
-    seed = int(getattr(cfg, "seed", None) or cfg.get("seed", 1) if isinstance(cfg, dict) else getattr(cfg, "seed", 1))
+    seed = int(getattr(cfg, "seed", None) or cfg.get("seed", 20261026) if isinstance(cfg, dict) else getattr(cfg, "seed", 20261026))
     embed_fn = cfg["embed_fn"] if isinstance(cfg, dict) and "embed_fn" in cfg else getattr(cfg, "embed_fn", None)
 
     roles = out["role"].astype(str).tolist()
@@ -395,6 +398,7 @@ def _embed_pairs(frame, texts, flags, langs, embed_fn, cosine, cfg):
     """
     if embed_fn is None and not (isinstance(cfg, dict) and cfg.get("embed_fn_multilingual")):
         return [], {}
+    seed = int(getattr(cfg, "seed", None) or cfg.get("seed", 20261026) if isinstance(cfg, dict) else getattr(cfg, "seed", 20261026))
     multi = cfg.get("embed_fn_multilingual") if isinstance(cfg, dict) else None
     multi_cosine = float(cfg.get("multilingual_cosine", cosine)) if isinstance(cfg, dict) else cosine
     english_idx = [i for i, (flag, lang) in enumerate(zip(flags, langs)) if not flag and _is_english_label(lang)]
@@ -406,7 +410,7 @@ def _embed_pairs(frame, texts, flags, langs, embed_fn, cosine, cfg):
         if fn is None or len(indexes) < 2:
             return
         vectors = np.asarray(fn([texts[i] for i in indexes]), dtype=np.float64)
-        local = embedding_pairs(vectors, threshold)
+        local = embedding_pairs(vectors, threshold, seed)
         # Scores for the pairs we keep, from the unit vectors.
         norms = np.linalg.norm(vectors, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
@@ -456,7 +460,7 @@ def anchor_match_roles(
         num_perm=int(cfg["minhash_perm"]),
         threshold=float(cfg["jaccard"]),
         width=width,
-        seed=int(cfg.get("seed", 1)),
+        seed=int(cfg.get("seed", 20261026)),
         modes=modes,
     )
     n_cand = len(candidate_ids)
