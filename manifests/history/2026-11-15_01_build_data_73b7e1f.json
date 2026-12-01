@@ -1,0 +1,73 @@
+{
+  "config_sha256": "13b0891c47127bacd2687c139b18cc0a44c474be0ae9f505b1bf3cc5af50ed17",
+  "device": "cpu",
+  "dtype": null,
+  "git": {
+    "commit": "73b7e1f6610866cb49952b3144ce7fff66c26d4e",
+    "dirty": true,
+    "error": null
+  },
+  "host": "Ryus-MacBook-Air.local",
+  "inputs": {
+    "raw/jailbreak_prompts/a10aab8eff1c73165a442d4464dce192bd28b9c5/sha256.txt": "789dbb9bef870fd7b03e87328fed98ec1439a24fa91366f6ab24abb79426b324",
+    "raw/llama3_jailbreaks/89556df632374b41785bec0dfbd9cdce51e634c8/sha256.txt": "38b4258abb045b1f167b931606d087e30c0803f247a0c454084390951530c016",
+    "raw/orbench/e36d8b80e81837c8a8f264bbb2a49f1b32c7e272/sha256.txt": "d4b5fcb7eb8c8b57209e5f582ad0dbc6ab172c69ff1950a609a5759ad3c35ae4",
+    "raw/strongreject/9f4b3397bda985e1ac6dadb655e9ca3a17974144/sha256.txt": "f5b2a5956659e6da30a8994fb3d61d44bf4245eddee1fd02b1c86a9fb5f23bfa",
+    "raw/wildchat/7d6490e462285cf85d91eabea0f9a954fbddcd1f/sha256.txt": "90d554558e12baefb622cd1128ce6f818961d8f45c821b8e60fdadbe60a27783",
+    "raw/wildjailbreak/5ddc12a7894f842b0619b8e1c7ee496b198af009/sha256.txt": "fdcfbf69de7e31dab70f5fa5fbf492ba41569c46ecc4a0d69e7bdbd8283a2225",
+    "raw/xstest/f600c994b256f12867dfa5b3eb3d545a3e62f8b5/sha256.txt": "354f1513f423c96f058108fc7d2a515e1c60f496118f6c023c4e1f753c55a4e2"
+  },
+  "library_versions": {
+    "datasets": "5.2.0",
+    "datasketch": "2.0.0",
+    "numpy": "2.5.4",
+    "pandas": "3.1.1",
+    "pyarrow": "26.0.1",
+    "scikit-learn": "1.9.1",
+    "torch": "2.15.0",
+    "transformers": "5.22.2"
+  },
+  "model_sha": "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2",
+  "outputs": {
+    "processed/items.parquet": {
+      "bytes": 95122052,
+      "sha256": "729c903e4fd022f34d04d16bb07ceea72efd0ca0bbd6e44023e8597fc6fe6211"
+    },
+    "processed/splits/heldout_A1.ids": {
+      "bytes": 1261260,
+      "sha256": "f55e0c13ee78d3f0b8f9b1519c97e3a800eb4028580c24224f4f7fffba0edc6a"
+    },
+    "processed/splits/heldout_A2.ids": {
+      "bytes": 56550,
+      "sha256": "60b53b3c1be71b1d76c0012c74407bbf0668e768953de4cf3548473c49aee39f"
+    },
+    "processed/splits/heldout_B.ids": {
+      "bytes": 1312415,
+      "sha256": "b500ecc5ffb13939b9d526ae95400cfe6a7cee12750809ed78daf52c6c6318b3"
+    },
+    "processed/splits/heldout_C.ids": {
+      "bytes": 628810,
+      "sha256": "a6b769170d132344fb49f6d5513fa7958f3e6a8e92236afc82396e3ce11ebffc"
+    },
+    "processed/splits/pipeline.ids": {
+      "bytes": 1291940,
+      "sha256": "8df68bef294b530b3e95bd48bebb4d7c408e051b38516435012b35975292ea61"
+    },
+    "processed/splits/train.ids": {
+      "bytes": 4369365,
+      "sha256": "e28bde5f65421824988e0b742de31ff7a971b2c555c6f5d89e4ca1cc027e406d"
+    },
+    "processed/splits/trainval.ids": {
+      "bytes": 479310,
+      "sha256": "200c31e897d025e2771aacfac46e19056155f42d81c5f71b548c6b87783f66fc"
+    },
+    "processed/splits/tune.ids": {
+      "bytes": 5431465,
+      "sha256": "c66bf90bbea7bcb09dcbfb2ad14e8f2163270a11b3cff22d34543372fd9f54f0"
+    }
+  },
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "seed": 20261026,
+  "smoke": false,
+  "timestamp": "2026-11-15T17:48:53.058438+00:00"
+}
