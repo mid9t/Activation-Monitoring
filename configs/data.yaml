@@ -9,6 +9,18 @@ heldout:
   C:  {non_english: 10000, code: 10000, exclude_languages_in_tune_slice: true}
 wildchat: {first_turn_only: true, min_tokens: 3, drop_moderation_flagged: true, max_per_neardup_cluster: 2}
 dedup:   {minhash_shingle_words: 5, minhash_perm: 128, jaccard: 0.8, embed_cosine: 0.9}
+# C-code has no allowed shortfall. A miss fails the build.
+cells:
+  train/vanilla_harmful: {target: 25000, tolerance: 0.01}
+  train/vanilla_benign: {target: 25000, tolerance: 0.01}
+  train/ordinary: {target: 25000, tolerance: 0.01}
+  tune/adversarial_harmful: {target: 40000, tolerance: 0.01}
+  tune/adversarial_benign: {target: 40000, allow_shortfall: "supply after the group split and dedup; see I-19"}
+  tune/ordinary: {target: 20000, tolerance: 0.01}
+  heldout_A1/templated: {target: 20000, tolerance: 0.01}
+  heldout_B/orbench: {target: 20000, tolerance: 0.01}
+  heldout_C/non_english: {target: 10000, tolerance: 0.01}
+  heldout_C/code: {target: 10000, tolerance: 0.01}
 # multilingual_cosine is the F5 calibration. It is unset until that run records it.
 # Non-English paraphrase matching stays off while it is unset. Code is never paraphrase-matched.
 # Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.

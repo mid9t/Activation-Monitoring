@@ -8,6 +8,7 @@ from pathlib import Path
 
 from amon.config import load_config, require_paths
 from amon.data import acceptance, normalize, render_and_tokenize, select_pools
+from amon.data.build import cell_acceptance_table, cell_counts, require_cells
 from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
@@ -47,6 +48,16 @@ def main(argv: list[str] | None = None) -> int:
     input_ids_by_item = token_report.pop("input_ids_by_item")
     notes["tokens"] = token_report
     verdict = acceptance(items, tokens, notes, data_cfg)
+    if data_cfg.get("cells"):
+        cell_table = cell_acceptance_table(cell_counts(items), data_cfg["cells"])
+        report_dir = root / "processed" / "reports"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        cell_table.to_csv(report_dir / "cell_acceptance.csv", index=False)
+        try:
+            require_cells(cell_counts(items), data_cfg["cells"])
+        except ValueError as exc:
+            verdict["pass"] = False
+            verdict["problems"] = list(verdict.get("problems", [])) + [str(exc)]
     verdict["role_cell"] = _with_targets(length_accounting(before, tokens), data_cfg)
     verdict["audit"] = notes.get("ordinary_audit", {})
     processed = root / "processed"

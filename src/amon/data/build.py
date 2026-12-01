@@ -574,6 +574,60 @@ def _drop_rates(items: pd.DataFrame, tokens: pd.DataFrame) -> dict:
     return rates
 
 
+def cell_counts(items: pd.DataFrame) -> dict[str, int]:
+    """Counts keyed by `role/cell`. Train-val rows count toward the train cell."""
+    counts: dict[str, int] = {}
+    if items.empty:
+        return counts
+    frame = items
+    if "status" in frame.columns:
+        frame = frame.loc[frame["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    for (role, cell), size in frame.groupby(["role", "cell"]).size().items():
+        role_name = "train" if str(role) == "trainval" else str(role)
+        key = f"{role_name}/{cell}"
+        counts[key] = counts.get(key, 0) + int(size)
+    return counts
+
+
+def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
+    """One row per planned cell. `outside` is a miss with no recorded shortfall."""
+    rows = []
+    for name, spec in cells.items():
+        target = int(spec["target"])
+        present = name in counts
+        got = int(counts.get(name, 0))
+        reason = spec.get("allow_shortfall") or ""
+        tolerance = spec.get("tolerance")
+        if not present or got == 0:
+            status = "missing" if not present else "empty"
+        elif tolerance is not None and target and abs(got - target) / target > float(tolerance):
+            status = "shortfall" if reason and got < target else "outside"
+        elif reason and got < target:
+            status = "shortfall"
+        else:
+            status = "ok"
+        rows.append(
+            {
+                "cell": name,
+                "got": got,
+                "target": target,
+                "status": status,
+                "allow_shortfall": reason,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def require_cells(counts: dict, cells: dict) -> pd.DataFrame:
+    """Fail when a planned cell is missing, empty, or outside tolerance without a reason."""
+    table = cell_acceptance_table(counts, cells)
+    bad = table.loc[table["status"].isin(["missing", "empty", "outside"])]
+    if len(bad):
+        detail = "; ".join(f"{row.cell} is {row.status}" for row in bad.itertuples(index=False))
+        raise ValueError("cell acceptance failed: " + detail)
+    return table
+
+
 def acceptance(items: pd.DataFrame, tokens: pd.DataFrame, notes: dict, targets: dict) -> dict:
     """Stage 01 acceptance. A shortfall is a pass when it is listed with a reason."""
     if "status" in items.columns:
