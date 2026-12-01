@@ -18,17 +18,30 @@ dedup:
   multilingual_cosine: 0.913
   multilingual_agreement: 0.9179
 # C-code has no allowed shortfall. A miss fails the build.
+# heldout_A2 target is unique prompts after the exact-duplicate drop: 1,330 rows, 1,326 prompts.
 cells:
   train/vanilla_harmful: {target: 25000, tolerance: 0.01}
   train/vanilla_benign: {target: 25000, tolerance: 0.01}
   train/ordinary: {target: 25000, tolerance: 0.01}
-  tune/adversarial_harmful: {target: 40000, tolerance: 0.01}
+  trainval: {target: 7500, tolerance: 0.01}
+  tune/adversarial_harmful:
+    {target: 40000, tolerance: 0.05, allow_shortfall: "draw-once until I-19; dedup against train under D5"}
   tune/adversarial_benign: {target: 40000, allow_shortfall: "supply after the group split and dedup; see I-19"}
   tune/ordinary: {target: 20000, tolerance: 0.01}
   heldout_A1/templated: {target: 20000, tolerance: 0.01}
+  heldout_A2:
+    {target: 1326, allow_shortfall: "fixed Bailey source; only train or tune matches remove an item (D5); survival reported by split"}
   heldout_B/orbench: {target: 20000, tolerance: 0.01}
+  heldout_B/xstest:
+    {target: 250, allow_shortfall: "every safe prompt that survives dedup against train or tune (D5)"}
   heldout_C/non_english: {target: 10000, tolerance: 0.01}
   heldout_C/code: {target: 10000, tolerance: 0.01}
+  pipeline: {target: 19876, tolerance: 0}
+  diag_A1_twin: {target: 5000, tolerance: 0}
+  diag_A1_unwrapped: {target: 200, tolerance: 0}
+  diag_counterfactual: {target: 1000, tolerance: 0}
+  diag_A2_asis: {target: 195, tolerance: 0}
+  sidecar_removed: {must_exist: true}
 # Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.
 wildjailbreak_rows:
   vanilla_harmful: 50050

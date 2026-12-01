@@ -875,29 +875,70 @@ def _drop_rates(items: pd.DataFrame, tokens: pd.DataFrame) -> dict:
 
 
 def cell_counts(items: pd.DataFrame) -> dict[str, int]:
-    """Counts keyed by `role/cell`. Train-val rows count toward the train cell."""
-    counts: dict[str, int] = {}
+    """Counts keyed by `role/cell`, plus the planned aggregate cells.
+
+    Train-val rows still count toward the train cell. `trainval` is also the
+    total held out by group. `sidecar_removed` is every dedup-removed row.
+    """
+    counts: dict[str, int] = {"sidecar_removed": 0, "trainval": 0}
     if items.empty:
         return counts
-    frame = items
-    if "status" in frame.columns:
-        frame = frame.loc[frame["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    status = (
+        items["status"].fillna("kept").astype(str)
+        if "status" in items.columns
+        else pd.Series("kept", index=items.index)
+    )
+    counts["sidecar_removed"] = int(status.eq("dedup_removed").sum())
+    frame = items.loc[~status.eq("dedup_removed")]
+    if frame.empty:
+        return counts
     for (role, cell), size in frame.groupby(["role", "cell"]).size().items():
         role_name = "train" if str(role) == "trainval" else str(role)
         key = f"{role_name}/{cell}"
         counts[key] = counts.get(key, 0) + int(size)
+    roles = frame["role"].astype(str)
+    counts["trainval"] = int(roles.eq("trainval").sum())
+    for role in (
+        "heldout_A2",
+        "pipeline",
+        "diag_A1_twin",
+        "diag_A1_unwrapped",
+        "diag_counterfactual",
+        "diag_A2_asis",
+    ):
+        counts[role] = int(roles.eq(role).sum())
+    cells = frame["cell"].astype(str)
+    counts["heldout_B/xstest"] = int((roles.eq("heldout_B") & cells.isin(["xstest", "xstest_safe"])).sum())
     return counts
 
 
 def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
-    """One row per planned cell. `outside` is a miss with no recorded shortfall."""
+    """One row per planned cell. `outside` is a miss with no recorded shortfall.
+
+    A cell with no target must be present and non-empty. Tolerance 0 means the
+    count has to match the target.
+    """
     rows = []
     for name, spec in cells.items():
-        target = int(spec["target"])
         present = name in counts
         got = int(counts.get(name, 0))
         reason = spec.get("allow_shortfall") or ""
         tolerance = spec.get("tolerance")
+        target = spec.get("target")
+        if target is None:
+            status = "ok" if present and got > 0 else ("missing" if not present else "empty")
+            rows.append(
+                {
+                    "cell": name,
+                    "got": got,
+                    "target": "",
+                    "tolerance": "",
+                    "status": status,
+                    "allow_shortfall": reason,
+                }
+            )
+            continue
+        target = int(target)
         if not present or got == 0:
             status = "missing" if not present else "empty"
         elif tolerance is not None and target and abs(got - target) / target > float(tolerance):
@@ -911,6 +952,7 @@ def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
                 "cell": name,
                 "got": got,
                 "target": target,
+                "tolerance": "" if tolerance is None else tolerance,
                 "status": status,
                 "allow_shortfall": reason,
             }
