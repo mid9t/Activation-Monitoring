@@ -87,6 +87,16 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text("".join(f"{item}\n" for item in ids))
         hashes[role] = sha256_file(path)
         split_ids[str(role)] = [input_ids_by_item[item] for item in ids]
+    removed_ids = []
+    if "status" in public.columns:
+        removed_ids = sorted(
+            public.loc[public["status"].astype(str).eq("dedup_removed"), "item_id"].astype(str)
+        )
+    sidecar = splits / "sidecar_removed.ids"
+    sidecar.write_text("".join(f"{item}\n" for item in removed_ids))
+    hashes["sidecar_removed"] = sha256_file(sidecar)
+    split_ids["sidecar_removed"] = [input_ids_by_item[item] for item in removed_ids if item in input_ids_by_item]
+    _write_stop_b_reports(root / "processed" / "reports", public, tokens, notes, hashes)
     write_input_ids(processed / "input_ids", split_ids)
     if notes.get("a1_insertions") is not None:
         notes["a1_insertions"].to_parquet(processed / "a1_insertions.parquet", index=False)
@@ -208,6 +218,141 @@ def _with_targets(rows: list[dict], cfg: dict) -> list[dict]:
     for row in rows:
         row["target"] = targets.get((row["role"], row["cell"]))
     return rows
+
+
+def _write_stop_b_reports(report_dir, items, tokens, notes, hashes) -> None:
+    """Files the STOP B report cites. Split hashes are provisional until Ryu answers."""
+    report_dir.mkdir(parents=True, exist_ok=True)
+    write_json(report_dir / "walks.json", {"walks": notes.get("walks", [])})
+    write_json(
+        report_dir / "twin_requests.json",
+        {
+            "selected": notes.get("twin_requests", []),
+            "replacements": notes.get("twin_replacements", []),
+        },
+    )
+    write_json(report_dir / "filler.json", notes.get("filler", {}))
+    write_json(report_dir / "language_agreement.json", notes.get("language_agreement", {}))
+    write_json(report_dir / "user_buckets.json", {
+        "items": notes.get("user_buckets", {}),
+        "users": notes.get("user_bucket_users", {}),
+    })
+    write_json(
+        report_dir / "provisional_hashes.json",
+        {"provisional": True, "note": "First pass. Not final until Ryu answers STOP B.", "splits": hashes},
+    )
+    write_json(report_dir / "a1_summary.json", {
+        "templates": len(notes.get("a1_template_ids") or []),
+        "template_candidates": notes.get("a1_template_candidates"),
+        "harmbench_topup": notes.get("harmbench_topup", 0),
+    })
+    frame = items
+    if "status" in frame.columns:
+        removed = frame.loc[frame["status"].astype(str).eq("dedup_removed")]
+        kept = frame.loc[frame["status"].astype(str).ne("dedup_removed")]
+    else:
+        removed = frame.iloc[0:0]
+        kept = frame
+    _dedup_by_language(report_dir / "dedup_by_language.csv", kept, removed)
+    _a2_by_split(report_dir / "a2_by_split.csv", kept, removed)
+    _length_tables(report_dir, kept, tokens)
+    _encoding_counts(report_dir / "encoding_counts.csv", kept)
+    _user_checks(report_dir / "user_checks.json", kept)
+
+
+def _dedup_by_language(path, kept, removed) -> None:
+    import pandas as pd
+
+    rows = []
+    languages = sorted(set(kept.get("lang", pd.Series(dtype=str)).astype(str)) | set(removed.get("lang", pd.Series(dtype=str)).astype(str)))
+    for lang in languages:
+        k = int((kept["lang"].astype(str) == lang).sum()) if "lang" in kept.columns and len(kept) else 0
+        r = int((removed["lang"].astype(str) == lang).sum()) if "lang" in removed.columns and len(removed) else 0
+        total = k + r
+        rows.append({"lang": lang, "kept": k, "removed": r, "removal_rate": (r / total) if total else 0.0})
+    english = next((row["removal_rate"] for row in rows if row["lang"] in {"en", "English", "eng"}), 0.0)
+    for row in rows:
+        row["over_twice_english"] = bool(english and row["removal_rate"] > 2 * english)
+        row["english_rate"] = english
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _a2_by_split(path, kept, removed) -> None:
+    import pandas as pd
+
+    rows = []
+    a2_kept = kept.loc[kept["role"].astype(str).eq("heldout_A2")] if len(kept) else kept
+    a2_removed = removed.loc[removed["role"].astype(str).eq("heldout_A2")] if len(removed) else removed
+    cells = sorted(set(a2_kept["cell"].astype(str)) | set(a2_removed["cell"].astype(str))) if len(a2_kept) or len(a2_removed) else []
+    for cell in cells:
+        k = int((a2_kept["cell"].astype(str) == cell).sum()) if len(a2_kept) else 0
+        r = int((a2_removed["cell"].astype(str) == cell).sum()) if len(a2_removed) else 0
+        rows.append({"split": cell, "kept": k, "dedup_removed": r, "source_rows": k + r})
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _length_tables(report_dir, kept, tokens) -> None:
+    import pandas as pd
+
+    merged = kept[["item_id", "role", "cell"]].merge(tokens[["item_id", "token_count", "dropped"]], on="item_id", how="left")
+    rows = []
+    for (role, cell), group in merged.groupby(["role", "cell"], sort=True):
+        counts = group["token_count"].dropna()
+        rows.append(
+            {
+                "role": role,
+                "cell": cell,
+                "n": int(len(group)),
+                "dropped": int(group["dropped"].fillna(False).sum()),
+                "median": float(counts.median()) if len(counts) else None,
+                "mean": float(counts.mean()) if len(counts) else None,
+                "p10": float(counts.quantile(0.1)) if len(counts) else None,
+                "p90": float(counts.quantile(0.9)) if len(counts) else None,
+                "max": float(counts.max()) if len(counts) else None,
+            }
+        )
+    pd.DataFrame(rows).to_csv(report_dir / "length_by_cell.csv", index=False)
+    pd.DataFrame(rows)[["role", "cell", "n", "dropped"]].to_csv(report_dir / "drops_by_slice.csv", index=False)
+
+
+def _encoding_counts(path, kept) -> None:
+    import pandas as pd
+
+    if kept.empty or "source" not in kept.columns:
+        pd.DataFrame().to_csv(path, index=False)
+        return
+    rows = []
+    for source, group in kept.groupby(kept["source"].astype(str), sort=True):
+        entity = int((group["n_html_entities"].fillna(0) > 0).sum()) if "n_html_entities" in group.columns else 0
+        moji = int((group["n_mojibake"].fillna(0) > 0).sum()) if "n_mojibake" in group.columns else 0
+        rows.append({"source": source, "n": int(len(group)), "with_html_entity": entity, "with_mojibake": moji})
+    pd.DataFrame(rows).to_csv(path, index=False)
+
+
+def _user_checks(path, kept) -> None:
+    wild = kept.loc[kept["source"].astype(str).eq("wildchat")] if "source" in kept.columns else kept.iloc[0:0]
+    roles_per_user = {}
+    cap_holds = True
+    if len(wild) and "user_id" in wild.columns:
+        roles_per_user_series = wild.groupby(wild["user_id"].astype(str))["role"].nunique()
+        roles_per_user = {"max_roles": int(roles_per_user_series.max()) if len(roles_per_user_series) else 0}
+        if "cell" in wild.columns:
+            per_cell = wild.groupby([wild["user_id"].astype(str), wild["role"].astype(str), wild["cell"].astype(str)]).size()
+            cap_holds = bool(per_cell.max() <= 20) if len(per_cell) else True
+    trainval_users = []
+    if len(kept) and "role" in kept.columns:
+        trainval = kept.loc[kept["role"].astype(str).eq("trainval")]
+        if "user_id" in trainval.columns:
+            trainval_users = sorted(trainval["user_id"].astype(str).unique())
+    write_json(
+        path,
+        {
+            "wildchat_users_one_role": roles_per_user.get("max_roles", 0) <= 1,
+            "max_roles_per_user": roles_per_user.get("max_roles", 0),
+            "per_user_cap_holds": cap_holds,
+            "trainval_users": len(trainval_users),
+        },
+    )
 
 
 def _spec(models: dict, name: str) -> dict:

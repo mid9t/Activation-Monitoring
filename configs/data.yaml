@@ -80,3 +80,5 @@ salts:
   ordinary_audit/redraw: ordinary_audit/redraw
   dedup/calibration: dedup/calibration
   dedup/calibration-pairs: dedup/calibration-pairs
+# Item ids Ryu rejects at STOP B. Empty until that answer. A later rebuild skips them.
+twin_rejections: []

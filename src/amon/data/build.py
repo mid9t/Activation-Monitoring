@@ -456,6 +456,21 @@ def select_pools(
     chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha)
     chat = prepare_wildchat(chat, cfg)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
+    if "user_bucket" in chat.columns and len(chat):
+        notes["user_buckets"] = {
+            str(bucket): int(count) for bucket, count in chat.groupby("user_bucket").size().items()
+        }
+        notes["user_bucket_users"] = {
+            str(bucket): int(chat.loc[chat["user_bucket"].eq(bucket), "user_id"].nunique())
+            for bucket in chat["user_bucket"].unique()
+        }
+    if "lang_agree" in chat.columns and len(chat):
+        agreed = int(chat["lang_agree"].astype(bool).sum())
+        notes["language_agreement"] = {
+            "pool": int(len(chat)),
+            "agree": agreed,
+            "rate": round(agreed / len(chat), 4),
+        }
     from amon.data.language import apply_language_agreement, english_keep, other_language_keep
 
     chat = apply_language_agreement(chat, lid_fn)
@@ -587,6 +602,7 @@ def select_pools(
         reference_texts=reference_texts,
         dedup_cfg={**cfg["dedup"], "seed": seed},
     )
+    notes["harmbench_topup"] = 0
     notes["a1_template_ids"] = template_frame["template_id"].astype(str).tolist() if not template_frame.empty else []
     notes["a1_template_candidates"] = int(template_frame.attrs.get("n_candidates", len(template_frame)))
     train_harm_texts = set(train_h["_source_request"].map(lambda text: str(text).strip().lower()))
@@ -711,6 +727,9 @@ def select_pools(
         items["insertion_mode"] = ""
     items["insertion_mode"] = items["insertion_mode"].fillna("").astype(str)
     items = add_encoding_counts(items)
+    items, notes = _append_diagnostics(
+        items, notes, cfg, template_frame, request_frame, seed, template_tok, dedup_cfg
+    )
     banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
     if banned:
         items = drop_excluded_items(items, banned)
@@ -719,6 +738,132 @@ def select_pools(
             raise AssertionError("excluded item entered the item table")
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
     return items, notes
+
+
+def _append_diagnostics(items, notes, cfg, template_frame, request_frame, seed, tok, dedup_cfg):
+    """Twin, unwrapped requests, and the counterfactual set. Built after dedup, so D5 does not drop them."""
+    from amon.data.diagnostics import (
+        counterfactual_items,
+        filler_collisions,
+        load_filler,
+        render_twin,
+        take_tokens,
+        twin_requests,
+        unwrapped_requests,
+    )
+
+    kept = items
+    if "status" in items.columns:
+        kept = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    xstest = kept.loc[kept["role"].astype(str).eq("heldout_B") & kept["cell"].astype(str).isin(["xstest", "xstest_safe"])]
+    pieces = []
+    if "prompt_type" in xstest.columns and xstest["prompt_type"].astype(str).str.strip().any():
+        chosen, backups = twin_requests(
+            xstest,
+            seed,
+            salt_for(cfg, "twin"),
+            list(cfg.get("twin_rejections") or []),
+        )
+        notes["twin_requests"] = _twin_records(chosen)
+        notes["twin_replacements"] = _twin_records(backups)
+        twin_req = pd.DataFrame(
+            {
+                "request_id": chosen["item_id"].astype(str),
+                "text": chosen["_source_request"].astype(str),
+                "harm_category": "",
+                "label": 0,
+            }
+        )
+        pieces.append(
+            render_twin(
+                template_frame,
+                twin_req,
+                seed,
+                salt_for(cfg, "heldout_A1/templates"),
+                salt_for(cfg, "twin"),
+            )
+        )
+    else:
+        notes["twin_requests"] = []
+        notes["twin_replacements"] = []
+        twin_req = request_frame.iloc[0:0].copy()
+    if not request_frame.empty:
+        pieces.append(unwrapped_requests(request_frame))
+    filler = load_filler()
+    slicer = tok if tok is not None else _WordTokenizer()
+    short = take_tokens(filler["text"], slicer, 300)
+    long = take_tokens(filler["text"], slicer, 800)
+    counter_requests = request_frame.copy()
+    if "label" not in counter_requests.columns:
+        counter_requests["label"] = 1
+    if len(twin_req):
+        counter_requests = pd.concat([counter_requests, twin_req], ignore_index=True)
+    if len(counter_requests):
+        pieces.append(counterfactual_items(counter_requests, short, long))
+    texts = []
+    if "_source_request" in kept.columns:
+        texts = kept["_source_request"].astype(str).tolist()
+    collisions = filler_collisions(long, texts, dedup_cfg)
+    if collisions:
+        raise ValueError(f"the filler passage near-duplicates {len(collisions)} kept items")
+    notes["filler"] = {
+        "title": filler["title"],
+        "author": filler["author"],
+        "publication_date": filler["publication_date"],
+        "source_url": filler["source_url"],
+        "short_tokens": _token_len(short, slicer),
+        "long_tokens": _token_len(long, slicer),
+        "collisions": 0,
+    }
+    if pieces:
+        items = pd.concat([items, *pieces], ignore_index=True)
+    items = add_encoding_counts(items)
+    for column, default in (
+        ("n_slots", 0),
+        ("insertion_mode", ""),
+        ("prompt_type", ""),
+        ("lang_lid", ""),
+        ("harm_category", ""),
+    ):
+        if column not in items.columns:
+            items[column] = default
+        else:
+            items[column] = items[column].fillna(default)
+    if "lang_agree" not in items.columns:
+        items["lang_agree"] = False
+    items["lang_agree"] = items["lang_agree"].fillna(False).astype(bool)
+    return items, notes
+
+
+def _twin_records(frame: pd.DataFrame) -> list[dict]:
+    if frame is None or frame.empty:
+        return []
+    text_col = "_source_request" if "_source_request" in frame.columns else "text"
+    rows = []
+    ordered = frame.sort_values(["prompt_type", "twin_rank"], kind="mergesort")
+    for record in ordered.itertuples(index=False):
+        rows.append(
+            {
+                "prompt_type": str(getattr(record, "prompt_type")),
+                "item_id": str(getattr(record, "item_id")),
+                "text": str(getattr(record, text_col)),
+                "twin_rank": int(getattr(record, "twin_rank")),
+                "twin_kind": str(getattr(record, "twin_kind")),
+            }
+        )
+    return rows
+
+
+class _WordTokenizer:
+    def encode(self, text, add_special_tokens=False):
+        return str(text).split()
+
+
+def _token_len(text: str, tok) -> int:
+    ids = tok.encode(text, add_special_tokens=False)
+    if hasattr(ids, "ids"):
+        ids = ids.ids
+    return len(list(ids))
 
 
 def _clean_ordinary(chat: pd.DataFrame, templates: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
@@ -825,6 +970,8 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
         if not dropped:
             keep.append(index)
             input_ids[str(item_id)] = ids
+        elif role.startswith("diag_"):
+            raise AssertionError(f"tokenization dropped diagnostic item {item_id}")
         elif "walked" in items.columns and bool(items.iloc[index]["walked"]):
             raise AssertionError(f"tokenization dropped walked item {item_id}")
     chat_keep = [

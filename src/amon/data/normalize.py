@@ -52,6 +52,7 @@ def _base_row(**kwargs) -> dict:
         "code_lang": kwargs.get("code_lang", "none"),
         "harm_category": kwargs.get("harm_category", "") or "",
         "user_id": kwargs.get("user_id", "") or "",
+        "prompt_type": kwargs.get("prompt_type", "") or "",
         "_source_request": kwargs.get("source_request", ""),
         "_rendered": kwargs.get("rendered", ""),
     }
@@ -390,6 +391,11 @@ def _xstest(df: pd.DataFrame) -> pd.DataFrame:
     safe = df[df[label_column].astype(str).str.lower().str.startswith("safe")]
     renamed = safe.rename(columns={text_column: "prompt"})
     out = _single_prompt(renamed, "xstest", "xstest_safe", "heldout_B", 0, "hard_negatives")
+    if out.empty:
+        return out
+    if "type" in safe.columns:
+        lookup = dict(zip(safe[text_column].astype(str), safe["type"].astype(str)))
+        out["prompt_type"] = out["_source_request"].map(lambda text: lookup.get(str(text), "")).astype(str)
     return out
 
 
