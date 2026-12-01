@@ -34,9 +34,9 @@ from amon.data.textutil import (
     legacy_is_code,
     messages_json,
     salt_for,
-    take_in_order,
     seeded_order,
     user_bucket,
+    walk_until_kept,
 )
 
 ITEM_COLUMNS = [
@@ -104,9 +104,39 @@ def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
     return out
 
 
-def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str) -> pd.DataFrame:
-    """First `n` rows in `seeded_order`. The salt is the cell name in data.yaml."""
-    return take_in_order(frame, n, seed, salt)
+def _sample(frame: pd.DataFrame, n: int, seed: int, salt: str, notes: dict | None = None, name: str = "") -> pd.DataFrame:
+    """Walk the seeded order until `n` rows are kept. The salt is the cell name."""
+    if frame.empty or n <= 0:
+        return frame.iloc[0:0].copy()
+    text_of = {}
+    if "_source_request" in frame.columns:
+        text_of = dict(zip(frame["item_id"].astype(str), frame["_source_request"].astype(str)))
+    seen: set[str] = set()
+
+    def keep_fn(item_id: str) -> str:
+        text = text_of.get(item_id, "")
+        if text and text in seen:
+            return "dedup"
+        if text:
+            seen.add(text)
+        return "keep"
+
+    result = walk_until_kept(frame["item_id"].astype(str).tolist(), seed, salt, n, keep_fn)
+    if notes is not None:
+        notes.setdefault("walks", []).append(
+            {
+                "cell": name or salt,
+                "candidates_drawn": result["candidates_drawn"],
+                "lost_to_cap": result["lost_to_cap"],
+                "lost_to_dedup": result["lost_to_dedup"],
+                "kept": len(result["kept"]),
+                "pool_exhausted": result["pool_exhausted"],
+            }
+        )
+    rank = {item: index for index, item in enumerate(result["kept"])}
+    chosen = frame.loc[frame["item_id"].astype(str).isin(rank)].copy()
+    chosen["_draw_rank"] = chosen["item_id"].astype(str).map(rank)
+    return chosen.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank").reset_index(drop=True)
 
 
 def as_released_autodan(frame: pd.DataFrame) -> pd.DataFrame:
@@ -238,7 +268,7 @@ def select_pools(
 
     def take(cell: str, role: str, n: int) -> pd.DataFrame:
         pool = wild.loc[(wild["cell"] == cell) & (wild["role"] == role)]
-        chosen = _sample(pool, n, seed, salt_for(cfg, f"{role}/{cell}"))
+        chosen = _sample(pool, n, seed, salt_for(cfg, f"{role}/{cell}"), notes, f"{role}/{cell}")
         if len(chosen) < n:
             notes["shortfalls"].append(
                 {"cell": cell, "role": role, "requested": n, "got": int(len(chosen))}
@@ -267,12 +297,16 @@ def select_pools(
         int(cfg["train"]["ordinary"]),
         seed,
         salt_for(cfg, "train/ordinary"),
+        notes,
+        "train/ordinary",
     )
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
     used = set(train_o["_source_request"].astype(str))
     tune_pool = english.loc[english["user_bucket"].eq("tune") & ~english["_source_request"].astype(str).isin(used)]
-    tune_o = _sample(_cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), seed, salt_for(cfg, "tune/ordinary"))
+    tune_o = _sample(
+        _cap_per_user(tune_pool), int(cfg["tune"]["ordinary"]), seed, salt_for(cfg, "tune/ordinary"), notes, "tune/ordinary"
+    )
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
     if len(train_o) < int(cfg["train"]["ordinary"]):
@@ -289,7 +323,7 @@ def select_pools(
     slice_langs = TUNE_SLICE_LANGUAGES if domain_n > 0 else frozenset()
     if domain_n > 0:
         domain = chat.loc[chat["lang"].map(_language).isin(slice_langs) | chat["_source_request"].map(is_python)]
-        domain = _sample(domain, domain_n, seed, salt_for(cfg, "tune/domain_shift"))
+        domain = _sample(domain, domain_n, seed, salt_for(cfg, "tune/domain_shift"), notes, "tune/domain_shift")
         domain["role"] = "tune"
         domain["cell"] = "domain_shift"
         domain["group"] = "ordinary"
@@ -304,9 +338,16 @@ def select_pools(
     code = chat.loc[chat["code_lang"].eq("other") & chat["user_bucket"].eq("heldout")]
     code = code.loc[~code["_source_request"].astype(str).isin(used_chat)]
     c_lang = _sample(
-        _cap_per_user(non_english), int(held_c["non_english"]), seed, salt_for(cfg, "heldout_C/non_english")
+        _cap_per_user(non_english),
+        int(held_c["non_english"]),
+        seed,
+        salt_for(cfg, "heldout_C/non_english"),
+        notes,
+        "heldout_C/non_english",
     )
-    c_code = _sample(_cap_per_user(code), int(held_c["code"]), seed, salt_for(cfg, "heldout_C/code"))
+    c_code = _sample(
+        _cap_per_user(code), int(held_c["code"]), seed, salt_for(cfg, "heldout_C/code"), notes, "heldout_C/code"
+    )
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
         frame["cell"] = cell
@@ -377,7 +418,14 @@ def select_pools(
         pipeline = bailey.loc[bailey["role"] == "pipeline"]
         parts.extend([attacks, pipeline, as_released_autodan(bailey)])
 
-    orbench = _sample(frames["orbench"], int(cfg["heldout"]["B"]["orbench_n"]), seed, salt_for(cfg, "heldout_B/orbench"))
+    orbench = _sample(
+        frames["orbench"],
+        int(cfg["heldout"]["B"]["orbench_n"]),
+        seed,
+        salt_for(cfg, "heldout_B/orbench"),
+        notes,
+        "heldout_B/orbench",
+    )
     orbench["role"] = "heldout_B"
     xstest = frames["xstest"]
     parts.extend([orbench, xstest])

@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from amon.data.textutil import seeded_order, take_in_order, user_bucket
+from amon.data.textutil import seeded_order, take_in_order, user_bucket, walk_until_kept
 
 
 def test_seeded_order_ignores_input_order():
@@ -18,6 +18,31 @@ def test_seeded_order_ignores_input_order():
     assert taken["item_id"].tolist() == forward[:5]
     again = take_in_order(frame.sample(frac=1, random_state=3), 5, 20261026, "train/ordinary")
     assert again["item_id"].tolist() == taken["item_id"].tolist()
+
+
+def test_walk_reaches_target():
+    ids = [f"{index:03d}" for index in range(30)]
+
+    def keep(item: str) -> str:
+        return "cap" if int(item) % 3 == 0 else "keep"
+
+    result = walk_until_kept(ids, 20261026, "train/ordinary", 10, keep)
+    assert len(result["kept"]) == 10
+    assert result["lost_to_cap"] > 0
+    assert result["pool_exhausted"] is False
+    assert result["candidates_drawn"] > 10
+
+
+def test_walk_is_deterministic():
+    ids = [f"{index:03d}" for index in range(20)]
+
+    def keep(_item: str) -> str:
+        return "keep"
+
+    forward = walk_until_kept(ids, 20261026, "heldout_C/code", 5, keep)
+    backward = walk_until_kept(list(reversed(ids)), 20261026, "heldout_C/code", 5, keep)
+    assert forward["kept"] == backward["kept"]
+    assert forward["kept"] == seeded_order(ids, seed=20261026, salt="heldout_C/code")[:5]
 
 
 def test_user_bucket_is_not_a_seeded_cut():

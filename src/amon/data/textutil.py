@@ -232,6 +232,41 @@ def seeded_order(ids, seed: int = 20261026, salt: str = "") -> list:
     return [ordered[int(index)] for index in rng.permutation(len(ordered))]
 
 
+def walk_until_kept(ids, seed: int, salt: str, target: int, keep_fn) -> dict:
+    """Walk a seeded order until `target` items are kept, or the pool runs out.
+
+    `keep_fn` returns "keep", "cap", or "dedup". The first pass looks at 1.3 times
+    the target. If that is short, the walk continues in the same order.
+    """
+    order = seeded_order(list(ids), seed=seed, salt=salt)
+    target = int(target)
+    kept: list = []
+    lost_cap = 0
+    lost_dedup = 0
+    cursor = 0
+    window = min(len(order), int(target * 1.3)) if target > 0 else 0
+    while cursor < len(order) and len(kept) < target:
+        if cursor >= window:
+            window = len(order)
+        decision = keep_fn(order[cursor])
+        if decision == "keep":
+            kept.append(order[cursor])
+        elif decision == "cap":
+            lost_cap += 1
+        elif decision == "dedup":
+            lost_dedup += 1
+        else:
+            raise ValueError(f"keep_fn returned {decision}")
+        cursor += 1
+    return {
+        "kept": kept,
+        "candidates_drawn": cursor,
+        "lost_to_cap": lost_cap,
+        "lost_to_dedup": lost_dedup,
+        "pool_exhausted": len(kept) < target,
+    }
+
+
 def take_in_order(frame, n: int, seed: int, salt: str, id_col: str = "item_id"):
     """First `n` rows of `frame` in `seeded_order` of `id_col`.
 
