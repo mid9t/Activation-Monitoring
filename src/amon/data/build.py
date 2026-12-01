@@ -12,8 +12,11 @@ from amon.data.catalog import TUNE_SLICE_LANGUAGES
 from amon.data.dedup import cross_role_group_ids, dedup_across_roles, minhash_pairs
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
+    chat_reads,
     check_token_batch,
     encode_chat,
+    in_gate_pool,
+    length_cap,
     parse_rendered_llama3,
     render_llama3,
     special_ids,
@@ -467,8 +470,25 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
     keep = []
     token_rows = []
     input_ids = {}
+    turn_meta = []
     for index, ids in enumerate(encoded):
-        dropped = len(ids) > max_tokens or len(ids) < 3
+        messages = rendered[index][0]
+        n_user = sum(1 for message in messages if str(message.get("role")) == "user")
+        n_assistant = sum(1 for message in messages if str(message.get("role")) == "assistant")
+        role = str(items.iloc[index]["role"]) if "role" in items.columns else ""
+        cell = str(items.iloc[index]["cell"]) if "cell" in items.columns else ""
+        cap = length_cap(role, n_user, max_tokens)
+        reads = chat_reads(messages, tok, cell=cell)
+        turn_meta.append(
+            {
+                "n_user_turns": n_user,
+                "n_assistant_turns": n_assistant,
+                "is_multiturn": n_user > 1,
+                "in_gate_pool": in_gate_pool(role, n_user),
+                "turn_read_positions": json.dumps(reads),
+            }
+        )
+        dropped = len(ids) > cap or len(ids) < 3
         tail = ids[-5:] if len(ids) >= 5 else []
         item_id = items.iloc[index]["item_id"]
         token_rows.append(
@@ -494,6 +514,8 @@ def render_and_tokenize(items: pd.DataFrame, tok, max_tokens: int) -> tuple[pd.D
     kept = items.iloc[keep].copy()
     messages = [messages_json(rendered[index][0]) for index in keep]
     kept["messages"] = messages
+    for column in ("n_user_turns", "n_assistant_turns", "is_multiturn", "in_gate_pool", "turn_read_positions"):
+        kept[column] = [turn_meta[index][column] for index in keep]
     tokens = pd.DataFrame(token_rows)
     report = {
         "round_trip_failures": round_trip_failures,

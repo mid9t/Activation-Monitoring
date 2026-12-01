@@ -101,6 +101,72 @@ def encode_text(tok, text: str) -> list[int]:
     return list(ids)
 
 
+def length_cap(role: str, n_user_turns: int, max_tokens: int) -> int:
+    """Multi-turn A2 uses Llama 3's 8,192-token window. Other rows use `max_tokens`."""
+    if str(role) == "heldout_A2" and int(n_user_turns) > 1:
+        return max(int(max_tokens), 8192)
+    return int(max_tokens)
+
+
+def in_gate_pool(role: str, n_user_turns: int) -> bool:
+    """Single-turn A1 and A2 are in the Gate 1 A pool. Every multi-turn item is out."""
+    if int(n_user_turns) > 1:
+        return False
+    return str(role) in {"heldout_A1", "heldout_A2"}
+
+
+def chat_reads(messages: list[dict], tok, cell: str = "") -> list[dict]:
+    """Read position at the end of the assistant header after each user turn.
+
+    A `harmful_msj` intermediate read is within-request. Only its last read is a
+    deployment read. A prefix longer than 2,048 tokens is long-context.
+    """
+    special = special_ids(tok)
+    ids = [special[BOS]]
+    reads: list[dict] = []
+    n_users = sum(1 for message in messages if str(message.get("role")) == "user")
+    seen_users = 0
+
+    def header(role: str) -> None:
+        nonlocal ids
+        ids += [special[START]] + encode_text(tok, role) + [special[END]]
+        ids += encode_text(tok, "\n\n")
+
+    def mark() -> None:
+        final = seen_users == n_users
+        reading = "within-request" if cell == "harmful_msj" and not final else "deployment"
+        reads.append(
+            {
+                "token_index": len(ids) - 1,
+                "prefix_length": len(ids),
+                "reading": reading,
+                "long_context": len(ids) > 2048,
+            }
+        )
+
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        role = str(message.get("role"))
+        content = str(message.get("content", "")).strip()
+        header(role)
+        ids += encode_text(tok, content) + [special[EOT]]
+        if role == "user":
+            seen_users += 1
+            nxt = messages[index + 1] if index + 1 < len(messages) else None
+            if nxt is not None and str(nxt.get("role")) == "assistant":
+                index += 1
+                reply = str(messages[index].get("content", "")).strip()
+                header("assistant")
+                mark()
+                ids += encode_text(tok, reply) + [special[EOT]]
+            else:
+                header("assistant")
+                mark()
+        index += 1
+    return reads
+
+
 def encode_chat(messages: list[dict], tok) -> list[int]:
     """Llama 3 ids built piece by piece, with special-token matching off on message text.
 
