@@ -61,6 +61,45 @@ def test_pipeline_never_removed():
     assert {row["item_id"] for row in report["removed"]} == {"h"}
 
 
+def test_multilingual_matches_same_language_only_and_skips_code():
+    """A Chinese paraphrase is removed. Code and a different language are not."""
+
+    def multi(texts):
+        vectors = []
+        for text in texts:
+            if "标注" in text:
+                vectors.append([1.0, 0.0])
+            else:
+                vectors.append([0.0, 1.0])
+        return vectors
+
+    items = pd.DataFrame(
+        [
+            _row("t", "train", "机器学习模型需要大量标注数据才能完成这项训练任务", "zh"),
+            _row("h", "heldout_C", "标注数据帮助模型学习新的分类边界和决策规则", "zh"),
+            _row("other", "heldout_C", "标注数据帮助模型学习新的分类边界和决策规则", "fr"),
+            {
+                "item_id": "code",
+                "role": "heldout_C",
+                "group_id": "code",
+                "lang": "zh",
+                "is_code": True,
+                "_source_request": "def train():\n    return '标注数据'\n" + ("x = 1\n" * 8),
+            },
+        ]
+    )
+    # The shared Chinese strings are not 0.8-Jaccard copies, so only the embedder can drop them.
+    cfg = _cfg()
+    cfg["embed_fn_multilingual"] = multi
+    cfg["multilingual_cosine"] = 0.9
+    kept, report = dedup_across_roles(items, cfg)
+    dropped = {row["item_id"] for row in report["removed"]}
+    assert "h" in dropped
+    assert "other" not in dropped
+    assert "code" not in dropped
+    assert set(kept["item_id"]) >= {"t", "other", "code"}
+
+
 def test_dedup_report_fields():
     text = "alpha bravo charlie delta echo foxtrot"
     items = pd.DataFrame(

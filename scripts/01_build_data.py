@@ -137,7 +137,10 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         resume.save_frame(f"normalized_{name}", frames[name], fingerprint)
         print(f"{name}: {len(frames[name])} normalized rows", flush=True)
 
-    embed_key = f"{models['dedup']['repo']}@{models['dedup']['revision']}"
+    embed_key = (
+        f"{models['dedup']['repo']}@{models['dedup']['revision']}"
+        f"|{models['dedup_multilingual']['repo']}@{models['dedup_multilingual']['revision']}"
+    )
     selected_fp = {
         "sources": {name: resume.frame_sha(f"normalized_{name}") for name in SOURCES},
         "data": source_hash("configs/data.yaml"),
@@ -160,6 +163,16 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
             resume_name="dedup_embed",
         )
 
+    def embed_fn_multilingual(texts):
+        spec = models["dedup_multilingual"]
+        return embed_texts(
+            texts,
+            spec["repo"],
+            spec["revision"],
+            resume=resume,
+            resume_name="dedup_embed_multilingual",
+        )
+
     def lid_fn(texts):
         from amon.data.language import predict_lid
 
@@ -174,6 +187,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         wildchat_sha=resume.frame_sha("normalized_wildchat"),
         lid_fn=lid_fn,
         template_tok=template_tok,
+        embed_fn_multilingual=embed_fn_multilingual,
     )
     resume.save_selected(items, notes, selected_fp)
     print(f"saved selected items: {len(items)}", flush=True)

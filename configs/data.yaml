@@ -8,7 +8,15 @@ heldout:
   B:  {orbench_n: 20000, xstest_safe: all}
   C:  {non_english: 10000, code: 10000, exclude_languages_in_tune_slice: true}
 wildchat: {first_turn_only: true, min_tokens: 3, drop_moderation_flagged: true, max_per_neardup_cluster: 2}
-dedup:   {minhash_shingle_words: 5, minhash_perm: 128, jaccard: 0.8, embed_cosine: 0.9}
+dedup:
+  minhash_shingle_words: 5
+  minhash_perm: 128
+  jaccard: 0.8
+  embed_cosine: 0.9
+  # 20,000 MinHash candidate pairs (Jaccard 0.5) from 80,000 seeded English
+  # non-code WildChat turns. The cut matches all-MiniLM decisions at cosine 0.9.
+  multilingual_cosine: 0.913
+  multilingual_agreement: 0.9179
 # C-code has no allowed shortfall. A miss fails the build.
 cells:
   train/vanilla_harmful: {target: 25000, tolerance: 0.01}
@@ -21,8 +29,6 @@ cells:
   heldout_B/orbench: {target: 20000, tolerance: 0.01}
   heldout_C/non_english: {target: 10000, tolerance: 0.01}
   heldout_C/code: {target: 10000, tolerance: 0.01}
-# multilingual_cosine is the F5 calibration. It is unset until that run records it.
-# Non-English paraphrase matching stays off while it is unset. Code is never paraphrase-matched.
 # Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.
 wildjailbreak_rows:
   vanilla_harmful: 50050
@@ -56,3 +62,5 @@ salts:
   ordinary_audit/flagged: ordinary_audit/flagged
   ordinary_audit/sheet: ordinary_audit/sheet
   ordinary_audit/redraw: ordinary_audit/redraw
+  dedup/calibration: dedup/calibration
+  dedup/calibration-pairs: dedup/calibration-pairs

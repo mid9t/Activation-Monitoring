@@ -258,6 +258,7 @@ def select_pools(
     wildchat_sha: str | None = None,
     lid_fn=None,
     template_tok=None,
+    embed_fn_multilingual=None,
 ) -> tuple[pd.DataFrame, dict]:
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
     seed = int(cfg["seed"])
@@ -436,6 +437,9 @@ def select_pools(
     dedup_cfg["seed"] = int(cfg["seed"])
     if embed_fn is not None:
         dedup_cfg["embed_fn"] = embed_fn
+    if embed_fn_multilingual is not None and dedup_cfg.get("multilingual_cosine") is not None:
+        dedup_cfg["embed_fn_multilingual"] = embed_fn_multilingual
+        dedup_cfg["multilingual_cosine"] = float(dedup_cfg["multilingual_cosine"])
     items, dedup_report = dedup_across_roles(items, dedup_cfg, resume=resume)
     removed = dedup_report.pop("removed_frame", None)
     notes["dedup"] = dedup_report
