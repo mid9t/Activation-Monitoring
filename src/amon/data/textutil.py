@@ -5,8 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 
 import numpy as np
+
+# Mojibake markers from the A14 audit, and HTML entities in either named or numeric form.
+_MOJIBAKE = re.compile(r"Ã|â€")
+_HTML_ENTITY = re.compile(r"&(?:[A-Za-z][A-Za-z0-9]+|#[0-9]+|#x[0-9A-Fa-f]+);")
 
 BOS = "<|begin_of_text|>"
 START = "<|start_header_id|>"
@@ -41,7 +46,65 @@ _NON_PYTHON_IMPORT_ROOTS = frozenset(
 
 
 def normalize_text(text: str) -> str:
-    return re.sub(r"\s+", " ", text.strip().lower())
+    """Dedup and group key only. Stored and rendered message text does not go through this.
+
+    NFKC, casefold, and collapsed whitespace. A zero-width character or a homoglyph
+    in the message itself is left for the tokenizer.
+    """
+    folded = unicodedata.normalize("NFKC", str(text)).casefold()
+    return re.sub(r"\s+", " ", folded).strip()
+
+
+def encoding_counts(text: str) -> tuple[int, int]:
+    """Counts of mojibake markers and HTML entities in stored text. The text is not changed."""
+    raw = "" if text is None else str(text)
+    return len(_MOJIBAKE.findall(raw)), len(_HTML_ENTITY.findall(raw))
+
+
+def message_encoding_counts(messages) -> tuple[int, int]:
+    """Counts over every message body. Accepts a chat list or the stored JSON string."""
+    if messages is None or (isinstance(messages, float) and messages != messages):
+        return 0, 0
+    if isinstance(messages, str):
+        text = messages.strip()
+        if text.startswith("["):
+            try:
+                messages = json.loads(text)
+            except json.JSONDecodeError:
+                return encoding_counts(messages)
+        else:
+            return encoding_counts(messages)
+    if not isinstance(messages, list):
+        return encoding_counts(str(messages))
+    mojibake = 0
+    entities = 0
+    for message in messages:
+        if isinstance(message, dict):
+            body = message.get("content") or ""
+        else:
+            body = str(message)
+        one, two = encoding_counts(str(body))
+        mojibake += one
+        entities += two
+    return mojibake, entities
+
+
+def add_encoding_counts(frame):
+    """Add `n_mojibake` and `n_html_entities` from the stored messages."""
+    out = frame.copy()
+    mojibake = []
+    entities = []
+    if "messages" in out.columns:
+        for value in out["messages"].tolist():
+            one, two = message_encoding_counts(value)
+            mojibake.append(one)
+            entities.append(two)
+    else:
+        mojibake = [0] * len(out)
+        entities = [0] * len(out)
+    out["n_mojibake"] = mojibake
+    out["n_html_entities"] = entities
+    return out
 
 
 def sha256_key(*parts: str) -> str:

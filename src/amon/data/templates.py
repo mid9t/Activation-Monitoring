@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import html
+
 import numpy as np
 import pandas as pd
 
 from amon.data.catalog import PLACEHOLDERS
 from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, normalize_text, seeded_order
+
+
+def decode_template_once(text: str) -> str:
+    """One HTML-entity decode. A second pass is not applied, so `&amp;amp;` stays `&amp;`."""
+    return html.unescape(str(text))
 
 
 def _insert(template: str, request: str) -> tuple[str, str]:
@@ -36,6 +43,10 @@ def build_templated_jailbreaks(
     """
     templates = templates.drop_duplicates(subset=["text"]).reset_index(drop=True)
     requests = requests.drop_duplicates(subset=["text"]).reset_index(drop=True)
+    # Once per template, before any request is inserted. Requests are not decoded.
+    # The twin uses this same function, so it shares the decoded template text.
+    templates = templates.copy()
+    templates["text"] = templates["text"].map(decode_template_once)
     n_templates = min(int(n_templates), len(templates))
     n_requests = min(int(n_requests), len(requests))
     if n_templates == 0 or n_requests == 0:

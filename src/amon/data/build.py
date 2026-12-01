@@ -24,6 +24,7 @@ from amon.data.textutil import (
     BOS,
     EOT,
     START,
+    add_encoding_counts,
     code_lang,
     is_code,
     is_python,
@@ -54,6 +55,8 @@ ITEM_COLUMNS = [
     "user_id",
     "lang_lid",
     "lang_agree",
+    "n_mojibake",
+    "n_html_entities",
 ]
 
 
@@ -368,6 +371,7 @@ def select_pools(
     if "lang_agree" not in items.columns:
         items["lang_agree"] = False
     items["lang_agree"] = items["lang_agree"].fillna(False).astype(bool)
+    items = add_encoding_counts(items)
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
     return items, notes
 
