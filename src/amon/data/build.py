@@ -159,6 +159,76 @@ def _cap_per_user(frame: pd.DataFrame, cap: int = 20) -> pd.DataFrame:
     return ordered.groupby("user_id", sort=False, dropna=False).head(cap)
 
 
+def _top_user_share(frame: pd.DataFrame) -> dict:
+    """Heaviest 1% of users, count rounded up, after the caller has applied the cap."""
+    if frame.empty or "user_id" not in frame.columns:
+        return {"users": 0, "items": 0, "share": 0.0, "pool_users": 0, "pool_items": 0}
+    counts = frame.groupby(frame["user_id"].astype(str)).size().sort_values(ascending=False)
+    n_users = max(1, int(np.ceil(0.01 * len(counts))))
+    items = int(counts.iloc[:n_users].sum())
+    return {
+        "users": n_users,
+        "items": items,
+        "share": round(items / len(frame), 4),
+        "pool_users": int(len(counts)),
+        "pool_items": int(len(frame)),
+    }
+
+
+def record_wildchat_supply(chat: pd.DataFrame, cfg: dict, max_tokens: int) -> dict:
+    """Code-first move and per-cell supply on the filtered pool, before any cell draw."""
+    from amon.data.language import english_keep, other_language_keep
+
+    seed = int(cfg["seed"])
+    users = chat["user_id"].astype(str)
+    legacy = chat["_legacy_code"].astype(bool) if "_legacy_code" in chat.columns else pd.Series(False, index=chat.index)
+    code_users = set(users.loc[legacy])
+    hash_bucket = users.map(lambda user: user_bucket(user, seed))
+    moved = chat.loc[users.isin(code_users) & hash_bucket.isin(["train", "tune"])]
+    buckets = {}
+    for name in ("train", "tune", "heldout"):
+        part = chat.loc[chat["user_bucket"].astype(str).eq(name)]
+        buckets[name] = {"users": int(part["user_id"].nunique()), "items": int(len(part))}
+
+    def eligible(frame: pd.DataFrame) -> pd.DataFrame:
+        if "n_tokens" in frame.columns:
+            frame = frame.loc[frame["n_tokens"].fillna(0).astype(int) <= int(max_tokens)]
+        return _cap_per_user(frame)
+
+    ordinary = chat.loc[~legacy & ~chat["is_code"].astype(bool)] if "is_code" in chat.columns else chat.loc[~legacy]
+    english = eligible(ordinary.loc[english_keep(ordinary)]) if "lang_agree" in ordinary.columns else ordinary.iloc[0:0]
+    languages = eligible(ordinary.loc[other_language_keep(ordinary) & ordinary["user_bucket"].astype(str).eq("heldout")]) if len(ordinary) else ordinary
+    code = chat.loc[chat["code_lang"].astype(str).eq("other") & chat["user_bucket"].astype(str).eq("heldout")] if "code_lang" in chat.columns else chat.iloc[0:0]
+    code = eligible(code)
+    train_en = english.loc[english["user_bucket"].astype(str).eq("train")] if len(english) else english
+    tune_en = english.loc[english["user_bucket"].astype(str).eq("tune")] if len(english) else english
+    both = set(languages["user_id"].astype(str)) & set(code["user_id"].astype(str))
+    targets = {
+        "train_english": int(cfg["train"]["ordinary"]),
+        "tune_english": int(cfg["tune"]["ordinary"]),
+        "c_languages": int(cfg["heldout"]["C"]["non_english"]),
+        "c_code": int(cfg["heldout"]["C"]["code"]),
+    }
+    supply = {
+        "train_english": _top_user_share(train_en),
+        "tune_english": _top_user_share(tune_en),
+        "c_languages": _top_user_share(languages),
+        "c_code": _top_user_share(code),
+    }
+    for name, target in targets.items():
+        supply[name]["target"] = target
+    return {
+        "pool_items": int(len(chat)),
+        "pool_users": int(users.nunique()),
+        "code_first_users": int(len(code_users)),
+        "moved_from_train_or_tune_users": int(moved["user_id"].nunique()),
+        "moved_from_train_or_tune_items": int(len(moved)),
+        "buckets_after_code_first": buckets,
+        "supply": supply,
+        "users_in_both_c_pools": int(len(both)),
+    }
+
+
 def assign_wildchat_users(frame: pd.DataFrame, seed: int) -> pd.DataFrame:
     """Bucket WildChat by user before any draw.
 
@@ -561,6 +631,7 @@ def select_pools(
     # for the report and does not drop a row when the labels differ.
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
     english = ordinary.loc[english_keep(ordinary)].copy()
+    notes["f8"] = record_wildchat_supply(chat, cfg, max_tokens)
     train_anchors = _anchor_frame(train_h, train_b)
     train_o = _sample(
         _cap_per_user(english.loc[english["user_bucket"].eq("train")]),

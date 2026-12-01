@@ -256,6 +256,8 @@ def _write_stop_b_reports(report_dir, items, tokens, notes, hashes) -> None:
         "items": notes.get("user_buckets", {}),
         "users": notes.get("user_bucket_users", {}),
     })
+    write_json(report_dir / "wildchat_filter.json", notes.get("wildchat_filter", {}))
+    write_json(report_dir / "f8_recomputed.json", notes.get("f8", {}))
     write_json(
         report_dir / "provisional_hashes.json",
         {"provisional": True, "note": "First pass. Not final until Ryu answers STOP B.", "splits": hashes},
