@@ -79,7 +79,9 @@ def test_dedup_by_language_counts_every_removal_by_detector():
     rows = dedup_language_rows(kept, removed)
     removed_total = sum(row["removed"] for row in rows)
     assert removed_total == 3
-    english = [row for row in rows if row["lang"] in {"en", "English"}]
+    assert all(row["lang"] != "English" for row in rows)
+    english = [row for row in rows if row["lang"] == "en"]
     assert sum(row["removed"] for row in english) == 2
+    assert {row["kept"] for row in english} == {2}
     assert {row["detector"] for row in english if row["removed"]} == {"embed", "minhash"}
     assert all(row["english_rate"] > 0 for row in rows)

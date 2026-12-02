@@ -1371,12 +1371,24 @@ def language_agreement_report(frame: pd.DataFrame, used_model: bool) -> dict:
     }
 
 
+def report_language(lang: str) -> str:
+    """One code for the report. Stored `lang` columns are left as the source wrote them."""
+    text = str(lang or "").strip()
+    if text.lower() in {"en", "eng", "english"}:
+        return "en"
+    return text
+
+
 def dedup_language_rows(kept: pd.DataFrame, removed: pd.DataFrame) -> list[dict]:
-    """Every dedup removal, by language and detector."""
+    """Every dedup removal, by language and detector.
+
+    WildChat stores `English` and the other sources store `en`. The report uses
+    `en` for both. The item table is not rewritten.
+    """
     def counts(frame: pd.DataFrame, column: str | None = None) -> dict:
         if frame is None or frame.empty or "lang" not in frame.columns:
             return {}
-        lang = frame["lang"].fillna("").astype(str)
+        lang = frame["lang"].map(report_language)
         if column is None or column not in frame.columns:
             return {str(name): int(n) for name, n in lang.value_counts().items()}
         detector = frame[column].fillna("").astype(str)
