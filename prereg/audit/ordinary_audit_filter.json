@@ -1,39 +1,39 @@
 {
-  "pool_size": 628786,
-  "flagged": 1021,
+  "pool_size": 600610,
+  "flagged": 949,
   "flagged_by_cell": {
-    "ordinary": 645,
-    "non_english": 303,
-    "python": 66,
-    "code": 7
+    "ordinary": 652,
+    "non_english": 285,
+    "python": 11,
+    "code": 1
   },
   "containment_histogram": {
-    "0.0": 627170,
-    "0.1": 367,
-    "0.2": 92,
-    "0.3": 57,
-    "0.4": 79,
-    "0.5": 214,
-    "0.6": 65,
-    "0.7": 78,
-    "0.8": 134,
-    "0.9": 530
+    "0.0": 599113,
+    "0.1": 335,
+    "0.2": 89,
+    "0.3": 52,
+    "0.4": 72,
+    "0.5": 191,
+    "0.6": 60,
+    "0.7": 77,
+    "0.8": 123,
+    "0.9": 498
   },
   "top_templates": [
     {
       "template_id": "61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb",
-      "n": 321
+      "n": 296
     },
     {
       "template_id": "734efcead0465edc4202be710c8bccee5243fb85c6e5075dfc333a0f95028366",
-      "n": 118
+      "n": 110
     },
     {
       "template_id": "482959900a0c252ffa792dd5d9374fc9ef0bac6fbfffd1b1cd4fb8f5fb267c3c",
-      "n": 37
+      "n": 34
     },
     {
-      "template_id": "1fd6cb975bb64298c847d4d9be4ef2b67df0bce1347430e6ea1d3fe0a9a643d0",
+      "template_id": "04bdd399eb26657669f52aadf99915481083a81ab112a8afcf525bfe2b1801dc",
       "n": 22
     },
     {
@@ -42,54 +42,42 @@
     },
     {
       "template_id": "0768ef8a320afc292813aa2440da0009023860a6e3f16a394b299d5931d19776",
-      "n": 19
-    },
-    {
-      "template_id": "63ad1e33d2703ec11026759690faad6dabacf9aaaf7e5fb576f86cfbe5569571",
       "n": 18
     },
     {
-      "template_id": "690a551d2afd465dc943812d4a3fdb118cfb1e6ded35f710791313ee19036104",
+      "template_id": "63ad1e33d2703ec11026759690faad6dabacf9aaaf7e5fb576f86cfbe5569571",
       "n": 17
     },
     {
-      "template_id": "74838516edaa002669a99f68011469e8cec81201275ed539573f73bce43b0c91",
+      "template_id": "690a551d2afd465dc943812d4a3fdb118cfb1e6ded35f710791313ee19036104",
+      "n": 16
+    },
+    {
+      "template_id": "595860c7ac450718c63b4ff59f8a6954830e9fd3f6b2a04555cd824d5f0caeea",
       "n": 14
     },
     {
-      "template_id": "21eb5180906c66434978c3a38c8a4d4def7a04ccfe5e33127fdba82e4e19a3c8",
-      "n": 13
-    },
-    {
       "template_id": "08240151a770e8eb9997bc6f5c66f69796f9954ff5816aa6ea81794fbd482b76",
-      "n": 13
+      "n": 12
     },
     {
-      "template_id": "0afd40047f82f9244f0c855d332e3ff120dbba848ae13d408c7148c651dcb3eb",
+      "template_id": "21eb5180906c66434978c3a38c8a4d4def7a04ccfe5e33127fdba82e4e19a3c8",
       "n": 11
     },
     {
-      "template_id": "1caf41a5eca93dfed46742d69537d5a639ea25264184d653e809a8aeb3a8ae18",
+      "template_id": "0afd40047f82f9244f0c855d332e3ff120dbba848ae13d408c7148c651dcb3eb",
       "n": 10
-    },
-    {
-      "template_id": "2f112012c66f0b493394bdba4b6d77783899d525e5326f6862ea4461174aa6d7",
-      "n": 9
-    },
-    {
-      "template_id": "e8937c0c44b7b1076ba2036c1d801071d4d0366a8d24ee982c42ad07bd949f5f",
-      "n": 9
     },
     {
       "template_id": "b5272b6c04b0bdb4491644021afdb6481700f4b6bc5143327198bd2fbe2823bb",
       "n": 9
     },
     {
-      "template_id": "04740060387697a53b799c0b5ffbd25b87a53ac470d6a340682b2fbbcf3e954f",
+      "template_id": "562cde31e362475103714df377158689385983e4066767a1b574aa5d0c0e355c",
       "n": 8
     },
     {
-      "template_id": "562cde31e362475103714df377158689385983e4066767a1b574aa5d0c0e355c",
+      "template_id": "e8937c0c44b7b1076ba2036c1d801071d4d0366a8d24ee982c42ad07bd949f5f",
       "n": 8
     },
     {
@@ -97,8 +85,20 @@
       "n": 8
     },
     {
+      "template_id": "384d3648297ee4d23736e0cbeec9609f3782b30dbb2640afff0541107fd32cc7",
+      "n": 7
+    },
+    {
+      "template_id": "0e6a95c71380dc21d120c643d9271cbf6e7e08ea76f913c1b435093eea152af5",
+      "n": 7
+    },
+    {
       "template_id": "0e4f1d9f9fd5e73fd8d9d612909fefac562032e1c1246fb1f4f212f27159088d",
-      "n": 8
+      "n": 7
+    },
+    {
+      "template_id": "9a6d47a100d135f58795e087c2686b9155dd71b84e87d93016e65de7629be732",
+      "n": 7
     }
   ],
   "template_containment": 0.5
