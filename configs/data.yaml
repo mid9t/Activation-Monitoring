@@ -23,7 +23,7 @@ cells:
   train/vanilla_harmful: {target: 25000, tolerance: 0.01}
   train/vanilla_benign: {target: 25000, tolerance: 0.01}
   train/ordinary: {target: 25000, tolerance: 0.01}
-  trainval: {target: 7500, tolerance: 0.01}
+  trainval: {target: 7500, tolerance: 0.02, reason: "10% of groups; group sizes are uneven"}
   tune/adversarial_harmful:
     {target: 40000, tolerance: 0.05, reason: "draw-once until I-19; dedup against train under D5"}
   tune/adversarial_benign: {target: 40000, allow_shortfall: "supply after the group split and dedup; see I-19"}

@@ -78,7 +78,9 @@ def test_recorded_shortfall_passes_and_the_yaml_lists_every_planned_cell():
     assert "allow_shortfall" in spec["tune/adversarial_benign"]
     assert spec["heldout_A2"]["target"] == 1326
     assert spec["heldout_B/xstest"]["target"] == 250
-    assert spec["trainval"] == {"target": 7500, "tolerance": 0.01}
+    assert spec["trainval"]["target"] == 7500
+    assert spec["trainval"]["tolerance"] == 0.02
+    assert spec["trainval"]["reason"] == "10% of groups; group sizes are uneven"
     for name, target in (
         ("pipeline", 19876),
         ("diag_A1_twin", 5000),

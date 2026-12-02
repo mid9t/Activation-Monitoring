@@ -322,17 +322,34 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
                 }
 
     # Same-role copies share a group id. A kept row does not inherit a dropped row's id.
+    # The union is on the group id, so every row that already shared an id moves
+    # together. Updating only the matched pair would split a WildChat user.
+    parent: dict[str, str] = {}
+
+    def find(gid: str) -> str:
+        parent.setdefault(gid, gid)
+        while parent[gid] != gid:
+            parent[gid] = parent[parent[gid]]
+            gid = parent[gid]
+        return gid
+
+    def union(left_id: str, right_id: str) -> None:
+        left_root, right_root = find(left_id), find(right_id)
+        if left_root == right_root:
+            return
+        if right_root < left_root:
+            left_root, right_root = right_root, left_root
+        parent[right_root] = left_root
+
     for left, right in copy_pairs + embed_pairs:
         if left in drop_reason or right in drop_reason:
             continue
         if roles[left] != roles[right]:
             continue
-        merged = min(group_ids[left], group_ids[right])
-        group_ids[left] = merged
-        group_ids[right] = merged
+        union(group_ids[left], group_ids[right])
 
     out = out.copy()
-    out["group_id"] = group_ids
+    out["group_id"] = [find(gid) for gid in group_ids]
     out["status"] = "kept"
     removed = out.iloc[sorted(drop_reason)].copy()
     if not removed.empty:

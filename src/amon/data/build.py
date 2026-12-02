@@ -512,25 +512,56 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataF
 def split_trainval(
     train: pd.DataFrame, frac: float, seed: int, salt: str = "trainval"
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Hold out `frac` of train groups, stratified by cell. A group is not split.
+    """Hold out whole groups across every train cell.
 
-    Each cell draws with `seeded_order` and salt `{salt}/{cell}`.
+    Groups are taken in `seeded_order` with `salt` (not a per-cell salt). A
+    group is held out while every cell it touches is still under
+    ``round(frac * that cell's items)``. A held-out group leaves every cell.
     """
     if train.empty:
         return train.copy(), train.copy()
-    held = []
-    for cell_name, cell in train.groupby("cell", sort=True):
-        groups = sorted(cell["group_id"].astype(str).unique())
-        n = int(round(frac * len(groups)))
-        if n <= 0 or n >= len(groups):
+    work = train.reset_index(drop=True)
+    gids = work["group_id"].astype(str)
+    cells = work["cell"].astype(str)
+    cell_n = {str(cell): int(n) for cell, n in cells.value_counts().items()}
+    targets = {cell: int(round(float(frac) * n)) for cell, n in cell_n.items()}
+    members: dict[str, list[int]] = {}
+    for index, gid in enumerate(gids.tolist()):
+        members.setdefault(gid, []).append(index)
+    cell_of = cells.tolist()
+    held_n = {cell: 0 for cell in cell_n}
+    chosen: list[int] = []
+    for gid in seeded_order(list(members), seed=int(seed), salt=salt):
+        indexes = members[str(gid)]
+        add: dict[str, int] = {}
+        for index in indexes:
+            cell = cell_of[index]
+            add[cell] = add.get(cell, 0) + 1
+        if any(held_n[cell] >= targets[cell] for cell in add):
             continue
-        chosen = set(seeded_order(groups, seed=seed, salt=f"{salt}/{cell_name}")[:n])
-        held.extend(cell.index[cell["group_id"].astype(str).isin(chosen)].tolist())
-    trainval = train.loc[held].copy()
+        chosen.extend(indexes)
+        for cell, count in add.items():
+            held_n[cell] += count
+    chosen_set = set(chosen)
+    mask = [index in chosen_set for index in range(len(work))]
+    trainval = work.loc[mask].copy()
+    rest = work.loc[[not bit for bit in mask]].copy()
     trainval["role"] = "trainval"
-    rest = train.drop(index=held).copy()
     rest["role"] = "train"
     return rest.reset_index(drop=True), trainval.reset_index(drop=True)
+
+
+def groups_in_two_roles(items: pd.DataFrame) -> list[str]:
+    """Group ids whose kept rows sit in more than one role."""
+    if items.empty or "group_id" not in items.columns or "role" not in items.columns:
+        return []
+    frame = items
+    if "status" in items.columns:
+        frame = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    if frame.empty:
+        return []
+    counts = frame.groupby(frame["group_id"].astype(str))["role"].nunique()
+    return counts[counts > 1].index.astype(str).tolist()
 
 
 def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str | None, tok=None) -> pd.DataFrame:
@@ -1293,6 +1324,9 @@ def acceptance(items: pd.DataFrame, tokens: pd.DataFrame, notes: dict, targets: 
     problems = []
     if notes.get("cross_role_group_ids"):
         problems.append("cross-role near-duplicates remain")
+    split_groups = groups_in_two_roles(items)
+    if split_groups:
+        problems.append(f"a group id sits in two roles ({len(split_groups)})")
     kept_ids = set(items["item_id"])
     kept_tokens = tokens.loc[tokens["item_id"].isin(kept_ids) & ~tokens["dropped"]]
     if kept_tokens.empty:

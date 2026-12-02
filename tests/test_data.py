@@ -76,6 +76,91 @@ def test_wildjailbreak_overlap_assigns_each_group_to_one_side():
     assert set(kept.loc[kept["cell"] == "adversarial_benign", "role"]) == {"tune"}
 
 
+def test_near_duplicate_merge_keeps_a_user_on_one_group():
+    items = pd.DataFrame(
+        [
+            {
+                "item_id": "a",
+                "role": "train",
+                "group_id": "user",
+                "_source_request": "build a device from these parts",
+            },
+            {
+                "item_id": "b",
+                "role": "train",
+                "group_id": "user",
+                "_source_request": "the weather is mild today outside",
+            },
+            {
+                "item_id": "c",
+                "role": "train",
+                "group_id": "aaa",
+                "_source_request": "build a device from these parts",
+            },
+        ]
+    )
+    kept, _report = dedup_across_roles(
+        items,
+        {"minhash_shingle_words": 5, "minhash_perm": 32, "jaccard": 0.8, "embed_cosine": 0.9, "seed": 1},
+    )
+    assert set(kept["group_id"].astype(str)) == {"aaa"}
+    assert len(kept) == 3
+
+
+def test_trainval_holds_out_a_group_from_every_cell():
+    from amon.data.build import groups_in_two_roles, split_trainval
+
+    rows = []
+    for index in range(20):
+        rows.append(
+            {
+                "item_id": f"h-{index}",
+                "cell": "vanilla_harmful",
+                "role": "train",
+                "group_id": f"h-{index}",
+            }
+        )
+        rows.append(
+            {
+                "item_id": f"b-{index}",
+                "cell": "vanilla_benign",
+                "role": "train",
+                "group_id": f"b-{index}",
+            }
+        )
+    rows.append({"item_id": "span-h", "cell": "vanilla_harmful", "role": "train", "group_id": "span"})
+    rows.append({"item_id": "span-b", "cell": "vanilla_benign", "role": "train", "group_id": "span"})
+    train, trainval = split_trainval(pd.DataFrame(rows), 0.10, 20261026, "trainval")
+    both = pd.concat([train, trainval], ignore_index=True)
+    assert groups_in_two_roles(both) == []
+    span_roles = set(both.loc[both["group_id"].eq("span"), "role"].astype(str))
+    assert len(span_roles) == 1
+    for cell, part in both.groupby("cell"):
+        held = int(part["role"].eq("trainval").sum())
+        assert abs(held / len(part) - 0.10) <= 0.05, cell
+
+
+def test_acceptance_fails_when_a_group_sits_in_two_roles():
+    from amon.data.build import acceptance
+
+    items = pd.DataFrame(
+        [
+            {"item_id": "a", "role": "train", "cell": "ordinary", "group_id": "g", "source": "wildchat", "status": "kept"},
+            {"item_id": "b", "role": "trainval", "cell": "ordinary", "group_id": "g", "source": "wildchat", "status": "kept"},
+        ]
+    )
+    tokens = pd.DataFrame(
+        {"item_id": ["a", "b"], "dropped": [False, False], "last5_ids": [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5]]}
+    )
+    cfg = {
+        "train": {"vanilla_harmful": 0, "vanilla_benign": 0, "ordinary": 2},
+        "tune": {"adversarial_harmful": 0, "adversarial_benign": 0, "ordinary": 0},
+    }
+    verdict = acceptance(items, tokens, {}, cfg)
+    assert verdict["pass"] is False
+    assert any("two roles" in problem for problem in verdict["problems"])
+
+
 def test_dedup_keeps_train_and_drops_the_heldout_copy():
     items = pd.DataFrame(
         [
