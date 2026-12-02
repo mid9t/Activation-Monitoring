@@ -233,6 +233,42 @@ def test_acceptance_fails_when_a_group_sits_in_two_roles():
     assert any("two roles" in problem for problem in verdict["problems"])
 
 
+def test_acceptance_allows_diagnostic_repeats_and_the_cell_tolerance():
+    from amon.data.build import acceptance
+
+    items = pd.DataFrame(
+        [
+            {"item_id": "train-row", "role": "train", "cell": "ordinary", "group_id": "user", "source": "wildchat", "status": "kept"},
+            {"item_id": "tune-row", "role": "tune", "cell": "adversarial_harmful", "group_id": "other", "source": "wildjailbreak", "status": "kept"},
+            {"item_id": "b-row", "role": "heldout_B", "cell": "xstest_safe", "group_id": "shared", "source": "xstest", "status": "kept"},
+            {"item_id": "twin-row", "role": "diag_A1_twin", "cell": "twin", "group_id": "shared", "source": "diag", "status": "kept"},
+            {"item_id": "asis-row", "role": "diag_A2_asis", "cell": "harmful_autodan", "group_id": "asis", "source": "llama3_jailbreaks", "status": "kept"},
+        ]
+    )
+    tokens = pd.DataFrame(
+        {
+            "item_id": ["train-row", "tune-row", "b-row", "twin-row", "asis-row"],
+            "dropped": [False, False, False, False, False],
+            "last5_ids": [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5], [9, 9, 9, 9, 9]],
+        }
+    )
+    cfg = {
+        "train": {"vanilla_harmful": 0, "vanilla_benign": 0, "ordinary": 1},
+        "tune": {"adversarial_harmful": 100, "adversarial_benign": 0, "ordinary": 0},
+        "cells": {"tune/adversarial_harmful": {"target": 100, "tolerance": 0.05}},
+    }
+    # One tune row against a target of 100 is far outside 5%, so this must fail.
+    # Replace the tune count by using target 1, which is an exact match, and check the tail and the diagnostic group.
+    cfg["tune"]["adversarial_harmful"] = 1
+    verdict = acceptance(items, tokens, {}, cfg)
+    assert verdict["pass"] is True, verdict["problems"]
+    cfg["tune"]["adversarial_harmful"] = 100
+    cfg["cells"]["tune/adversarial_harmful"] = {"target": 100, "tolerance": 0.05}
+    missed = acceptance(items, tokens, {}, cfg)
+    assert missed["pass"] is False
+    assert any("adversarial_harmful" in str(problem) for problem in missed["problems"])
+
+
 def test_dedup_keeps_train_and_drops_the_heldout_copy():
     items = pd.DataFrame(
         [

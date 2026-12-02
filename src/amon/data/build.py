@@ -622,12 +622,21 @@ def split_trainval(
 
 
 def groups_in_two_roles(items: pd.DataFrame) -> list[str]:
-    """Group ids whose kept rows sit in more than one role."""
+    """Group ids whose kept, non-diagnostic rows sit in more than one role.
+
+    Diagnostic cells repeat a source text on purpose: the twin repeats B, the
+    unwrapped requests and the counterfactual repeat the A1 requests, and the
+    as-released cell repeats A2. A removed sidecar row is not a second role.
+    """
     if items.empty or "group_id" not in items.columns or "role" not in items.columns:
         return []
     frame = items
     if "status" in items.columns:
         frame = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    if frame.empty:
+        return []
+    roles = frame["role"].astype(str)
+    frame = frame.loc[~roles.str.startswith("diag_")]
     if frame.empty:
         return []
     counts = frame.groupby(frame["group_id"].astype(str))["role"].nunique()
@@ -977,7 +986,10 @@ def select_pools(
     notes["dedup"] = dedup_report
     if removed is not None and len(removed):
         items = pd.concat([items, removed], ignore_index=True)
-    leftover = cross_role_group_ids(items)
+    kept_for_groups = items
+    if "status" in items.columns:
+        kept_for_groups = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    leftover = cross_role_group_ids(kept_for_groups)
     notes["cross_role_group_ids"] = leftover
 
     train_mask = items["role"] == "train"
@@ -1527,7 +1539,9 @@ def acceptance(items: pd.DataFrame, tokens: pd.DataFrame, notes: dict, targets: 
     split_groups = groups_in_two_roles(items)
     if split_groups:
         problems.append(f"a group id sits in two roles ({len(split_groups)})")
-    kept_ids = set(items["item_id"])
+    # As-released A2 is tokenized from the released string, so its tail is not the chat template's tail.
+    chat_items = items.loc[~items["role"].astype(str).eq("diag_A2_asis")] if "role" in items.columns else items
+    kept_ids = set(chat_items["item_id"])
     kept_tokens = tokens.loc[tokens["item_id"].isin(kept_ids) & ~tokens["dropped"]]
     if kept_tokens.empty:
         problems.append("no items survived tokenization")
@@ -1542,7 +1556,9 @@ def acceptance(items: pd.DataFrame, tokens: pd.DataFrame, notes: dict, targets: 
             got = int((items["role"].isin(["train", "trainval"]) & (items["cell"] == cell)).sum())
         else:
             got = int(((items["role"] == role) & (items["cell"] == cell)).sum())
-        if target and abs(got - target) / target > 0.01:
+        cell_spec = (targets.get("cells") or {}).get(f"{role}/{cell}") or {}
+        limit = float(cell_spec["tolerance"]) if cell_spec.get("tolerance") is not None else 0.01
+        if target and abs(got - target) / target > limit:
             reason = next(
                 (
                     row
