@@ -13,7 +13,7 @@ from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
-from amon.data.resume import ResumeStore, source_hash
+from amon.data.resume import ResumeStore, fingerprint_texts, source_hash
 from amon.data.normalize import attach_strongreject_categories, require_one_role, require_unique_ids
 from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
@@ -191,12 +191,13 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         return items, notes
 
     def embed_fn(texts):
+        # One file per text set, so a resumed build does not overwrite a finished matrix.
         return embed_texts(
             texts,
             models["dedup"]["repo"],
             models["dedup"]["revision"],
             resume=resume,
-            resume_name="dedup_embed",
+            resume_name="dedup_en_" + fingerprint_texts(texts)[:16],
         )
 
     def embed_fn_multilingual(texts):
@@ -206,7 +207,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
             spec["repo"],
             spec["revision"],
             resume=resume,
-            resume_name="dedup_embed_multilingual",
+            resume_name="dedup_mu_" + fingerprint_texts(texts)[:16],
         )
 
     def lid_fn(texts):
