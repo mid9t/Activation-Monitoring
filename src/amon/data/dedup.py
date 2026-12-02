@@ -529,11 +529,20 @@ def anchor_match_roles(
         norms[norms == 0] = 1.0
         unit = vectors / norms
         n_left = len(cand_idx)
-        sims = unit[:n_left] @ unit[n_left:].T
-        for row, col in zip(*np.where(sims >= threshold)):
-            if cand_lang[cand_idx[row]] != anc_lang[anc_idx[col]]:
-                continue
-            record(cand_idx[row], anc_idx[col], "embed", float(sims[row, col]))
+        # A full candidate-by-anchor matrix is tens of gigabytes once both
+        # sides are the drawn pools. Score a few hundred rows at a time.
+        # Row-major order matches np.where, so the first match is unchanged.
+        block_rows = 128
+        anchor_unit = unit[n_left:]
+        for start in range(0, n_left, block_rows):
+            end = min(start + block_rows, n_left)
+            block = unit[start:end] @ anchor_unit.T
+            rows, cols = np.where(block >= threshold)
+            for row, col in zip(rows.tolist(), cols.tolist()):
+                if cand_lang[cand_idx[start + row]] != anc_lang[anc_idx[col]]:
+                    continue
+                record(cand_idx[start + row], anc_idx[col], "embed", float(block[row, col]))
+            del block
 
     english_c = [i for i, (code, lang) in enumerate(zip(cand_code, cand_lang)) if not code and _is_english_label(lang)]
     english_a = [i for i, (code, lang) in enumerate(zip(anc_code, anc_lang)) if not code and _is_english_label(lang)]

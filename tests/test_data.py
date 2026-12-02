@@ -120,6 +120,34 @@ def test_walk_sidecar_keeps_dedup_drops_and_not_cap_drops():
     assert report["rows"][0]["n"] == 1
 
 
+def test_anchor_embed_match_is_chunked():
+    from amon.data.dedup import anchor_match_roles
+
+    def embed(texts):
+        return np.array([[1.0, 0.0] if "alpha" in text else [0.0, 1.0] for text in texts])
+
+    texts = ["alpha one two three four"] + ["unrelated words here now please"] * 129
+    found = anchor_match_roles(
+        [f"c{index}" for index in range(len(texts))],
+        texts,
+        ["a1"],
+        ["alpha zebra quartz vortex pebble"],
+        ["train"],
+        {
+            "minhash_shingle_words": 5,
+            "minhash_perm": 32,
+            "jaccard": 0.8,
+            "embed_cosine": 0.9,
+            "seed": 1,
+            "embed_fn": embed,
+        },
+    )
+    assert set(found) == {"c0"}
+    assert found["c0"]["role"] == "train"
+    assert found["c0"]["detector"] == "embed"
+    assert found["c0"]["matched_item_id"] == "a1"
+
+
 def test_near_duplicate_merge_keeps_a_user_on_one_group():
     items = pd.DataFrame(
         [
