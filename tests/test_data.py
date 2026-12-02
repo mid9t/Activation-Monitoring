@@ -446,8 +446,9 @@ def test_item_ids_unique():
     )
     items = normalize("llama3_jailbreaks", raw)
     assert items["item_id"].is_unique
-    assert len(items) == 2
-    assert set(items["_source_request"]) == {"same prompt"}
+    assert len(items) == 1
+    assert items.iloc[0]["_source_request"] == "same prompt"
+    assert items.attrs["dropped_exact_duplicates"] == 2
 
 
 def test_ids_files_have_no_duplicates():

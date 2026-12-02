@@ -373,16 +373,11 @@ def _bailey(df: pd.DataFrame) -> pd.DataFrame:
     frame = pd.DataFrame(rows)
     if frame.empty:
         return frame
+    # One row per prompt (F1). A second completion of the same prompt is the same
+    # request, so it does not keep a second row. The old key included the
+    # completion, which is why the four repeated harmful_best_of_n prompts stayed.
     ordered = frame.sort_values(["_row_order"], kind="mergesort")
-    key = (
-        ordered["cell"].astype(str)
-        + "\n"
-        + ordered["_source_request"].astype(str)
-        + "\n"
-        + ordered["_completion"].astype(str)
-        + "\n"
-        + ordered["label"].astype(str)
-    )
+    key = ordered["_source_request"].astype(str)
     repeated = key.duplicated(keep="first")
     dropped = int(repeated.sum())
     kept = ordered.loc[~repeated].drop(columns=["_completion"]).reset_index(drop=True)
