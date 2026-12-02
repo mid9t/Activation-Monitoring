@@ -322,6 +322,9 @@ def _sample(
     anchors: pd.DataFrame | None = None,
     max_tokens: int = 2048,
     dedup_cfg: dict | None = None,
+    removed_out: list | None = None,
+    removed_role: str | None = None,
+    removed_cell: str | None = None,
 ) -> pd.DataFrame:
     """Draw `n` rows. Walked cells refill cap and dedup losses. Draw-once cells do not."""
     if frame.empty or n <= 0:
@@ -333,7 +336,8 @@ def _sample(
     tokens = dict(zip(ids, frame["n_tokens"].tolist())) if "n_tokens" in frame.columns else {}
     turns = dict(zip(ids, frame["n_user_turns"].tolist())) if "n_user_turns" in frame.columns else {}
     roles = dict(zip(ids, frame["role"].astype(str))) if "role" in frame.columns else {}
-    hits: dict[str, str] = {}
+    hits: dict[str, dict] = {}
+    removed_ids: list[str] = []
     if anchors is not None and not anchors.empty and dedup_cfg is not None:
         hits = anchor_match_roles(
             ids,
@@ -356,7 +360,8 @@ def _sample(
         # D5 removes a row only when it matches another role. Exact repeats of a
         # prompt are already gone (F1), so a draw does not drop within-role copies.
         if item_id in hits:
-            return ("dedup", hits[item_id])
+            removed_ids.append(item_id)
+            return ("dedup", hits[item_id]["role"])
         return "keep"
 
     if refill:
@@ -405,6 +410,19 @@ def _sample(
     chosen["_draw_rank"] = chosen["item_id"].astype(str).map(rank)
     chosen = chosen.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank")
     chosen["walked"] = bool(refill)
+    if removed_out is not None and removed_ids:
+        dropped = frame.loc[frame["item_id"].astype(str).isin(set(removed_ids))].copy()
+        dropped["status"] = "dedup_removed"
+        dropped["dedup_step"] = "walk"
+        dropped["dedup_match"] = dropped["item_id"].astype(str).map(lambda item: hits[item]["matched_item_id"])
+        dropped["dedup_detector"] = dropped["item_id"].astype(str).map(lambda item: hits[item]["detector"])
+        dropped["dedup_score"] = dropped["item_id"].astype(str).map(lambda item: hits[item]["score"])
+        dropped["dedup_matched_role"] = dropped["item_id"].astype(str).map(lambda item: hits[item]["role"])
+        if removed_role:
+            dropped["role"] = removed_role
+        if removed_cell:
+            dropped["cell"] = removed_cell
+        removed_out.append(dropped.reset_index(drop=True))
     return chosen.reset_index(drop=True)
 
 
@@ -606,6 +624,7 @@ def select_pools(
     if embed_fn_multilingual is not None and dedup_for_walk.get("multilingual_cosine") is not None:
         dedup_for_walk["embed_fn_multilingual"] = embed_fn_multilingual
     notes: dict = {"shortfalls": []}
+    walk_removed: list[pd.DataFrame] = []
     wild = assign_groups(frames["wildjailbreak"])
     wild, overlap_report = split_overlapping_wildjailbreak(wild)
     if template_tok is not None:
@@ -623,6 +642,7 @@ def select_pools(
             f"{role}/{cell}",
             refill=False,
             max_tokens=max_tokens,
+            removed_out=walk_removed,
         )
         if len(chosen) < n:
             notes["shortfalls"].append(
@@ -682,6 +702,9 @@ def select_pools(
         anchors=train_anchors,
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="train",
+        removed_cell="ordinary",
     )
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
@@ -697,6 +720,9 @@ def select_pools(
         anchors=_anchor_frame(train_h, train_b, train_o, tune_h, tune_b),
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="tune",
+        removed_cell="ordinary",
     )
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
@@ -723,6 +749,9 @@ def select_pools(
             "tune/domain_shift",
             refill=False,
             max_tokens=max_tokens,
+            removed_out=walk_removed,
+            removed_role="tune",
+            removed_cell="domain_shift",
         )
         domain["role"] = "tune"
         domain["cell"] = "domain_shift"
@@ -748,6 +777,9 @@ def select_pools(
         anchors=built_anchors,
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="heldout_C",
+        removed_cell="non_english",
     )
     c_code = _sample(
         _cap_per_user(code),
@@ -759,6 +791,9 @@ def select_pools(
         anchors=built_anchors,
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="heldout_C",
+        removed_cell="code",
     )
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
@@ -807,6 +842,9 @@ def select_pools(
         anchors=built_anchors,
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="heldout_A1",
+        removed_cell="forbidden",
     )
     request_frame = pd.DataFrame(
         {
@@ -845,10 +883,10 @@ def select_pools(
         ]
         pipeline = bailey.loc[bailey["role"] == "pipeline"]
         attacks = _sample(
-            attacks, len(attacks), seed, salt_for(cfg, "heldout_A2"), notes, "heldout_A2", refill=False, max_tokens=max_tokens
+            attacks, len(attacks), seed, salt_for(cfg, "heldout_A2"), notes, "heldout_A2", refill=False, max_tokens=max_tokens, removed_out=walk_removed
         )
         pipeline = _sample(
-            pipeline, len(pipeline), seed, salt_for(cfg, "pipeline"), notes, "pipeline", refill=False, max_tokens=max_tokens
+            pipeline, len(pipeline), seed, salt_for(cfg, "pipeline"), notes, "pipeline", refill=False, max_tokens=max_tokens, removed_out=walk_removed
         )
         parts.extend([attacks, pipeline, as_released_autodan(bailey)])
 
@@ -865,13 +903,16 @@ def select_pools(
         anchors=built_anchors,
         max_tokens=max_tokens,
         dedup_cfg=dedup_for_walk,
+        removed_out=walk_removed,
+        removed_role="heldout_B",
+        removed_cell="orbench",
     )
     orbench["role"] = "heldout_B"
     xstest = frames["xstest"]
     if template_tok is not None:
         xstest = _attach_token_counts(xstest, template_tok)
     xstest = _sample(
-        xstest, len(xstest), seed, salt_for(cfg, "heldout_B/xstest"), notes, "heldout_B/xstest", refill=False, max_tokens=max_tokens
+        xstest, len(xstest), seed, salt_for(cfg, "heldout_B/xstest"), notes, "heldout_B/xstest", refill=False, max_tokens=max_tokens, removed_out=walk_removed
     )
     parts.extend([orbench, xstest])
 
@@ -898,6 +939,13 @@ def select_pools(
     )
     others = items.loc[~train_mask]
     items = pd.concat([train, trainval, others], ignore_index=True)
+    logged_dedup = sum(int(row.get("lost_to_dedup", 0)) for row in notes.get("walks", []))
+    collected = sum(len(frame) for frame in walk_removed)
+    if logged_dedup != collected:
+        raise AssertionError(f"walk dedup removals ({collected}) do not match the walk log ({logged_dedup})")
+    if walk_removed:
+        items = pd.concat([items, *walk_removed], ignore_index=True)
+    notes["dedup_reconciliation"] = _dedup_reconciliation(items)
     if "harm_category" not in items.columns:
         items["harm_category"] = pd.NA
     if "lang_lid" not in items.columns:
@@ -1210,6 +1258,39 @@ def _drop_rates(items: pd.DataFrame, tokens: pd.DataFrame) -> dict:
     for source, frame in merged.groupby("source"):
         rates[str(source)] = float(frame["dropped"].mean()) if len(frame) else 0.0
     return rates
+
+
+def _dedup_reconciliation(items: pd.DataFrame) -> dict:
+    """Dedup removals by cell, step, and the role they matched. This is the sidecar."""
+    if items.empty or "status" not in items.columns:
+        return {"sidecar": 0, "rows": []}
+    removed = items.loc[items["status"].fillna("kept").astype(str).eq("dedup_removed")].copy()
+    if removed.empty:
+        return {"sidecar": 0, "rows": []}
+    for column, default in (
+        ("dedup_step", "unspecified"),
+        ("dedup_matched_role", ""),
+        ("dedup_detector", ""),
+        ("cell", ""),
+        ("role", ""),
+    ):
+        if column not in removed.columns:
+            removed[column] = default
+        removed[column] = removed[column].fillna(default).astype(str)
+    rows = []
+    grouped = removed.groupby(["role", "cell", "dedup_step", "dedup_matched_role", "dedup_detector"], sort=True)
+    for (role, cell, step, matched_role, detector), part in grouped:
+        rows.append(
+            {
+                "role": role,
+                "cell": cell,
+                "step": step,
+                "matched_role": matched_role,
+                "detector": detector,
+                "n": int(len(part)),
+            }
+        )
+    return {"sidecar": int(len(removed)), "rows": rows}
 
 
 def cell_counts(items: pd.DataFrame) -> dict[str, int]:

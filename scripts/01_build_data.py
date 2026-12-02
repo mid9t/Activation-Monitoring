@@ -276,10 +276,24 @@ def _write_stop_b_reports(report_dir, items, tokens, notes, hashes) -> None:
         removed = frame.iloc[0:0]
         kept = frame
     _dedup_by_language(report_dir / "dedup_by_language.csv", kept, removed)
+    _dedup_reconciliation_table(report_dir / "dedup_reconciliation.csv", notes.get("dedup_reconciliation") or {})
     _a2_by_split(report_dir / "a2_by_split.csv", kept, removed)
     _length_tables(report_dir, kept, tokens)
     _encoding_counts(report_dir / "encoding_counts.csv", kept)
     _user_checks(report_dir / "user_checks.json", kept)
+
+
+def _dedup_reconciliation_table(path, report: dict) -> None:
+    import pandas as pd
+
+    rows = list(report.get("rows") or [])
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        frame = pd.DataFrame(columns=["role", "cell", "step", "matched_role", "detector", "n"])
+    total = int(frame["n"].sum()) if len(frame) else 0
+    if total != int(report.get("sidecar", 0)):
+        raise AssertionError(f"dedup reconciliation {total} does not match the sidecar {report.get('sidecar')}")
+    frame.to_csv(path, index=False)
 
 
 def _dedup_by_language(path, kept, removed) -> None:

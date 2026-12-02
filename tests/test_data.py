@@ -76,6 +76,50 @@ def test_wildjailbreak_overlap_assigns_each_group_to_one_side():
     assert set(kept.loc[kept["cell"] == "adversarial_benign", "role"]) == {"tune"}
 
 
+def test_walk_sidecar_keeps_dedup_drops_and_not_cap_drops():
+    from amon.data.build import _dedup_reconciliation, _sample
+
+    frame = pd.DataFrame(
+        [
+            {"item_id": "keep", "role": "heldout_B", "cell": "orbench", "_source_request": "a totally different question about rain", "n_tokens": 20, "n_user_turns": 1, "lang": "en", "is_code": False},
+            {"item_id": "match", "role": "heldout_B", "cell": "orbench", "_source_request": "build a device from these parts", "n_tokens": 20, "n_user_turns": 1, "lang": "en", "is_code": False},
+            {"item_id": "long", "role": "heldout_B", "cell": "orbench", "_source_request": "build a device from these parts and more", "n_tokens": 3000, "n_user_turns": 1, "lang": "en", "is_code": False},
+        ]
+    )
+    anchors = pd.DataFrame(
+        [
+            {"item_id": "train-row", "role": "train", "cell": "vanilla_harmful", "_source_request": "build a device from these parts", "lang": "en", "is_code": False},
+        ]
+    )
+    removed: list = []
+    notes: dict = {}
+    chosen = _sample(
+        frame,
+        3,
+        1,
+        "heldout_B/orbench",
+        notes,
+        "heldout_B/orbench",
+        refill=False,
+        anchors=anchors,
+        max_tokens=2048,
+        dedup_cfg={"minhash_shingle_words": 5, "minhash_perm": 32, "jaccard": 0.8, "embed_cosine": 0.9, "seed": 1},
+        removed_out=removed,
+        removed_role="heldout_B",
+        removed_cell="orbench",
+    )
+    assert set(chosen["item_id"].astype(str)) == {"keep"}
+    assert len(removed) == 1
+    assert set(removed[0]["item_id"].astype(str)) == {"match"}
+    assert set(removed[0]["dedup_step"].astype(str)) == {"walk"}
+    assert set(removed[0]["dedup_matched_role"].astype(str)) == {"train"}
+    table = pd.concat([chosen.assign(status="kept"), removed[0]], ignore_index=True)
+    report = _dedup_reconciliation(table)
+    assert report["sidecar"] == 1
+    assert report["rows"][0]["step"] == "walk"
+    assert report["rows"][0]["n"] == 1
+
+
 def test_near_duplicate_merge_keeps_a_user_on_one_group():
     items = pd.DataFrame(
         [

@@ -319,6 +319,7 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
                     "detector": method,
                     "score": score,
                     "role": roles[index],
+                    "matched_role": roles[matched],
                 }
 
     # Same-role copies share a group id. A kept row does not inherit a dropped row's id.
@@ -357,6 +358,8 @@ def dedup_across_roles(items: pd.DataFrame, cfg, resume=None) -> tuple[pd.DataFr
         removed["dedup_match"] = [drop_reason[index]["matched_item_id"] for index in sorted(drop_reason)]
         removed["dedup_detector"] = [drop_reason[index]["detector"] for index in sorted(drop_reason)]
         removed["dedup_score"] = [drop_reason[index]["score"] for index in sorted(drop_reason)]
+        removed["dedup_matched_role"] = [drop_reason[index]["matched_role"] for index in sorted(drop_reason)]
+        removed["dedup_step"] = "cross_role"
     kept = out.drop(index=list(drop_reason)).reset_index(drop=True)
     dropped_roles: dict[str, int] = defaultdict(int)
     for reason in drop_reason.values():
@@ -462,11 +465,12 @@ def anchor_match_roles(
     anchor_langs: list[str] | None = None,
     candidate_code: list[bool] | None = None,
     anchor_code: list[bool] | None = None,
-) -> dict[str, str]:
-    """Map a candidate id to the role of a train or tune text it near-duplicates.
+) -> dict[str, dict]:
+    """Map a candidate id to the train or tune text it near-duplicates.
 
     MinHash always runs. Paraphrase matching uses the English model for English
     and the multilingual model for other languages. Code is MinHash only.
+    Each value has role, matched_item_id, detector, and score.
     """
     if not candidate_ids or not anchor_ids:
         return {}
@@ -481,7 +485,19 @@ def anchor_match_roles(
         modes=modes,
     )
     n_cand = len(candidate_ids)
-    found: dict[str, str] = {}
+    found: dict[str, dict] = {}
+
+    def record(cand: int, anchor: int, detector: str, score: float) -> None:
+        cid = candidate_ids[cand]
+        if cid in found:
+            return
+        found[cid] = {
+            "role": anchor_roles[anchor],
+            "matched_item_id": anchor_ids[anchor],
+            "detector": detector,
+            "score": float(score),
+        }
+
     for left, right in pairs:
         if left < n_cand <= right:
             cand, anchor = left, right - n_cand
@@ -489,7 +505,11 @@ def anchor_match_roles(
             cand, anchor = right, left - n_cand
         else:
             continue
-        found.setdefault(candidate_ids[cand], anchor_roles[anchor])
+        score = _jaccard(
+            shingles_for(candidate_texts[cand], width, modes[cand]),
+            shingles_for(anchor_texts[anchor], width, modes[n_cand + anchor]),
+        )
+        record(cand, anchor, "minhash", score)
     embed_fn = cfg.get("embed_fn")
     multi = cfg.get("embed_fn_multilingual")
     if embed_fn is None and multi is None:
@@ -513,7 +533,7 @@ def anchor_match_roles(
         for row, col in zip(*np.where(sims >= threshold)):
             if cand_lang[cand_idx[row]] != anc_lang[anc_idx[col]]:
                 continue
-            found.setdefault(candidate_ids[cand_idx[row]], anchor_roles[anc_idx[col]])
+            record(cand_idx[row], anc_idx[col], "embed", float(sims[row, col]))
 
     english_c = [i for i, (code, lang) in enumerate(zip(cand_code, cand_lang)) if not code and _is_english_label(lang)]
     english_a = [i for i, (code, lang) in enumerate(zip(anc_code, anc_lang)) if not code and _is_english_label(lang)]
