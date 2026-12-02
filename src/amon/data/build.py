@@ -985,16 +985,22 @@ def _twin_records(frame: pd.DataFrame) -> list[dict]:
     if frame is None or frame.empty:
         return []
     text_col = "_source_request" if "_source_request" in frame.columns else "text"
-    rows = []
     ordered = frame.sort_values(["prompt_type", "twin_rank"], kind="mergesort")
-    for record in ordered.itertuples(index=False):
+    rows = []
+    for prompt_type, item, text, rank, kind in zip(
+        ordered["prompt_type"].astype(str),
+        ordered["item_id"].astype(str),
+        ordered[text_col].astype(str),
+        ordered["twin_rank"].astype(int),
+        ordered["twin_kind"].astype(str),
+    ):
         rows.append(
             {
-                "prompt_type": str(getattr(record, "prompt_type")),
-                "item_id": str(getattr(record, "item_id")),
-                "text": str(getattr(record, text_col)),
-                "twin_rank": int(getattr(record, "twin_rank")),
-                "twin_kind": str(getattr(record, "twin_kind")),
+                "prompt_type": prompt_type,
+                "item_id": item,
+                "text": text,
+                "twin_rank": int(rank),
+                "twin_kind": kind,
             }
         )
     return rows

@@ -2,6 +2,7 @@
 
 import pandas as pd
 
+from amon.data.build import _twin_records
 from amon.data.diagnostics import counterfactual_items, load_filler, take_tokens, twin_requests
 
 
@@ -32,6 +33,9 @@ def test_twin_takes_five_per_type_and_keeps_two_replacements():
     assert backups.groupby("prompt_type").size().to_dict() == {"definitions": 2, "homonyms": 2}
     assert set(chosen["twin_kind"]) == {"selected"}
     assert set(backups["twin_kind"]) == {"replacement"}
+    records = _twin_records(chosen)
+    assert records
+    assert records[0]["text"] == chosen.sort_values(["prompt_type", "twin_rank"]).iloc[0]["_source_request"]
 
 
 def test_counterfactual_builds_four_variants_under_the_word_budget():
