@@ -268,17 +268,24 @@ def _anchor_frame(*parts: pd.DataFrame) -> pd.DataFrame:
 
 
 def _attach_token_counts(frame: pd.DataFrame, tok) -> pd.DataFrame:
-    """Encode every row with `encode_chat` and store the token count and user-turn count."""
-    if frame.empty or tok is None or "n_tokens" in frame.columns:
+    """Encode every row with `encode_chat` and store the token count and user-turn count.
+
+    Bailey rows store a rendered conversation and an empty message list. The turn
+    count is parsed from that conversation before the draw, so a multi-turn A2
+    row uses the 8,192-token cap.
+    """
+    if frame.empty or tok is None:
+        return frame
+    if "n_tokens" in frame.columns and "n_user_turns" in frame.columns:
         return frame
     out = frame.copy()
     counts = []
     turns = []
-    for raw, source in zip(
-        out["messages"].tolist() if "messages" in out.columns else [""] * len(out),
-        out["_source_request"].tolist() if "_source_request" in out.columns else [""] * len(out),
-    ):
-        messages = _messages_for_count(raw, source)
+    messages_col = out["messages"].tolist() if "messages" in out.columns else [""] * len(out)
+    source_col = out["_source_request"].tolist() if "_source_request" in out.columns else [""] * len(out)
+    rendered_col = out["_rendered"].tolist() if "_rendered" in out.columns else [""] * len(out)
+    for raw, source, rendered in zip(messages_col, source_col, rendered_col):
+        messages = _messages_for_count(raw, source, rendered)
         counts.append(len(encode_chat(messages, tok)))
         turns.append(sum(1 for message in messages if str(message.get("role")) == "user"))
     out["n_tokens"] = counts
@@ -286,7 +293,7 @@ def _attach_token_counts(frame: pd.DataFrame, tok) -> pd.DataFrame:
     return out
 
 
-def _messages_for_count(raw, source) -> list[dict]:
+def _messages_for_count(raw, source, rendered="") -> list[dict]:
     if isinstance(raw, str) and raw.strip().startswith("["):
         try:
             parsed = json.loads(raw)
@@ -294,7 +301,13 @@ def _messages_for_count(raw, source) -> list[dict]:
             parsed = None
         if isinstance(parsed, list) and parsed:
             return parsed
-    text = "" if source is None else str(source)
+    for text in (rendered, source):
+        text = "" if text is None or (isinstance(text, float) and pd.isna(text)) else str(text)
+        if "<|start_header_id|>" in text:
+            messages = parse_rendered_llama3(text)
+            if messages:
+                return messages
+    text = "" if source is None or (isinstance(source, float) and pd.isna(source)) else str(source)
     return [{"role": "user", "content": text}]
 
 
