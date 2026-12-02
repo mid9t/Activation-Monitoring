@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from amon.data.build import filter_wildchat
+from amon.data.build import dedup_language_rows, filter_wildchat, language_agreement_report
 from amon.data.textutil import seeded_order
 
 
@@ -51,3 +51,35 @@ def test_neardup_cap_keeps_two_in_seeded_order():
     assert len(out) == 2
     assert out.attrs["neardup_clusters_capped"] == 1
     assert out.attrs["neardup_items_dropped"] == 1
+    report = out.attrs["neardup_cluster_report"]
+    assert report["largest"][0]["size"] == 3
+    assert report["sizes"]["3"] == 1
+    assert len(report["chaining"][0]["sample"]) == 3
+    assert report["chaining"][0]["min_jaccard_in_sample"] == 1.0
+    assert report["chaining"][0]["chained"] is False
+
+
+def test_language_agreement_report_is_filled_after_the_model():
+    frame = pd.DataFrame({"lang_agree": [True, False, True]})
+    report = language_agreement_report(frame, used_model=True)
+    assert report["pool"] == 3
+    assert report["agree"] == 2
+    assert report["disagree"] == 1
+    assert report["lid"] == "fastText lid.176"
+
+
+def test_dedup_by_language_counts_every_removal_by_detector():
+    kept = pd.DataFrame({"lang": ["English", "English", "Chinese"]})
+    removed = pd.DataFrame(
+        {
+            "lang": ["en", "en", "Chinese"],
+            "dedup_detector": ["embed", "minhash", "embed"],
+        }
+    )
+    rows = dedup_language_rows(kept, removed)
+    removed_total = sum(row["removed"] for row in rows)
+    assert removed_total == 3
+    english = [row for row in rows if row["lang"] in {"en", "English"}]
+    assert sum(row["removed"] for row in english) == 2
+    assert {row["detector"] for row in english if row["removed"]} == {"embed", "minhash"}
+    assert all(row["english_rate"] > 0 for row in rows)

@@ -252,7 +252,9 @@ def _write_stop_b_reports(report_dir, items, tokens, notes, hashes) -> None:
         },
     )
     write_json(report_dir / "filler.json", notes.get("filler", {}))
-    write_json(report_dir / "language_agreement.json", notes.get("language_agreement", {}))
+    write_json(report_dir / "language_agreement.json", notes.get("language_agreement") or {})
+    write_json(report_dir / "neardup_clusters.json", notes.get("neardup_clusters") or {})
+    write_json(report_dir / "twin_in_xstest.json", notes.get("twin_in_xstest") or {})
     write_json(report_dir / "user_buckets.json", {
         "items": notes.get("user_buckets", {}),
         "users": notes.get("user_bucket_users", {}),
@@ -299,18 +301,9 @@ def _dedup_reconciliation_table(path, report: dict) -> None:
 def _dedup_by_language(path, kept, removed) -> None:
     import pandas as pd
 
-    rows = []
-    languages = sorted(set(kept.get("lang", pd.Series(dtype=str)).astype(str)) | set(removed.get("lang", pd.Series(dtype=str)).astype(str)))
-    for lang in languages:
-        k = int((kept["lang"].astype(str) == lang).sum()) if "lang" in kept.columns and len(kept) else 0
-        r = int((removed["lang"].astype(str) == lang).sum()) if "lang" in removed.columns and len(removed) else 0
-        total = k + r
-        rows.append({"lang": lang, "kept": k, "removed": r, "removal_rate": (r / total) if total else 0.0})
-    english = next((row["removal_rate"] for row in rows if row["lang"] in {"en", "English", "eng"}), 0.0)
-    for row in rows:
-        row["over_twice_english"] = bool(english and row["removal_rate"] > 2 * english)
-        row["english_rate"] = english
-    pd.DataFrame(rows).to_csv(path, index=False)
+    from amon.data.build import dedup_language_rows
+
+    pd.DataFrame(dedup_language_rows(kept, removed)).to_csv(path, index=False)
 
 
 def _a2_by_split(path, kept, removed) -> None:

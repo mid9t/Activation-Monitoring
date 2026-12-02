@@ -516,15 +516,67 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataF
             keep.extend(
                 index for index in members if str(ordered.iloc[index]["item_id"]) in chosen_ids
             )
+        report = _neardup_cluster_report(
+            ordered,
+            buckets,
+            int(dedup["minhash_shingle_words"]),
+            seed,
+        )
         out = ordered.iloc[sorted(keep)]
     else:
         capped = 0
         dropped_cluster = 0
+        report = {"sizes": {}, "largest": [], "chaining": []}
     out = out.reset_index(drop=True)
     out.attrs["min_token_dropped"] = dropped_short
     out.attrs["neardup_clusters_capped"] = capped
     out.attrs["neardup_items_dropped"] = dropped_cluster
+    out.attrs["neardup_cluster_report"] = report
     return out
+
+
+def _neardup_cluster_report(frame: pd.DataFrame, buckets: dict, width: int, seed: int) -> dict:
+    """Cluster sizes, the 10 largest, and a chaining sample of the 3 largest."""
+    from amon.data.dedup import _jaccard, shingles_for
+
+    sizes = [len(members) for members in buckets.values()]
+    histogram: dict[str, int] = {}
+    for size in sizes:
+        histogram[str(size)] = histogram.get(str(size), 0) + 1
+    ranked = sorted(buckets.items(), key=lambda item: (-len(item[1]), item[0]))
+    largest = [{"size": len(members)} for _root, members in ranked[:10]]
+    texts = frame["_source_request"].astype(str).tolist()
+    ids = frame["item_id"].astype(str).tolist()
+    chaining = []
+    for root, members in ranked[:3]:
+        member_ids = [ids[index] for index in members]
+        sample_ids = seeded_order(member_ids, seed=seed, salt="wildchat/neardup-chain")[:10]
+        id_to_index = {ids[index]: index for index in members}
+        sample = []
+        shingles = []
+        for item in sample_ids:
+            index = id_to_index[item]
+            text = texts[index]
+            sample.append({"item_id": item, "text": text[:80]})
+            shingles.append(shingles_for(text, width, "word"))
+        minimum = None
+        pair = None
+        for left in range(len(shingles)):
+            for right in range(left + 1, len(shingles)):
+                score = _jaccard(shingles[left], shingles[right])
+                if minimum is None or score < minimum:
+                    minimum = score
+                    pair = [sample_ids[left], sample_ids[right]]
+        chaining.append(
+            {
+                "size": len(members),
+                "sample": sample,
+                "min_jaccard_in_sample": None if minimum is None else round(float(minimum), 4),
+                "min_pair": pair,
+                "chained": bool(minimum is not None and minimum < 0.8 and len(members) > 2),
+            }
+        )
+    return {"sizes": histogram, "largest": largest, "chaining": chaining}
 
 
 def split_trainval(
@@ -661,6 +713,7 @@ def select_pools(
         "neardup_clusters_capped": int(chat.attrs.get("neardup_clusters_capped", 0)),
         "neardup_items_dropped": int(chat.attrs.get("neardup_items_dropped", 0)),
     }
+    notes["neardup_clusters"] = chat.attrs.get("neardup_cluster_report") or {}
     chat = prepare_wildchat(chat, cfg)
     chat = assign_wildchat_users(chat, int(cfg["seed"]))
     if "user_bucket" in chat.columns and len(chat):
@@ -671,16 +724,10 @@ def select_pools(
             str(bucket): int(chat.loc[chat["user_bucket"].eq(bucket), "user_id"].nunique())
             for bucket in chat["user_bucket"].unique()
         }
-    if "lang_agree" in chat.columns and len(chat):
-        agreed = int(chat["lang_agree"].astype(bool).sum())
-        notes["language_agreement"] = {
-            "pool": int(len(chat)),
-            "agree": agreed,
-            "rate": round(agreed / len(chat), 4),
-        }
     from amon.data.language import apply_language_agreement, english_keep, other_language_keep
 
     chat = apply_language_agreement(chat, lid_fn)
+    notes["language_agreement"] = language_agreement_report(chat, lid_fn is not None)
     chat, notes["ordinary_audit"] = _clean_ordinary(chat, frames["jailbreak_prompts"], cfg)
     if template_tok is not None:
         chat = _attach_token_counts(chat, template_tok)
@@ -1000,6 +1047,16 @@ def _append_diagnostics(items, notes, cfg, template_frame, request_frame, seed, 
         )
         notes["twin_requests"] = _twin_records(chosen)
         notes["twin_replacements"] = _twin_records(backups)
+        kept_ids = set(xstest["item_id"].astype(str))
+        selected_ids = chosen["item_id"].astype(str).tolist()
+        missing = [item for item in selected_ids if item not in kept_ids]
+        if missing:
+            raise AssertionError("a twin request is not among the XSTest prompts kept in B")
+        notes["twin_in_xstest"] = {
+            "selected": len(selected_ids),
+            "in_kept_xstest": len(selected_ids),
+            "xstest_kept": int(len(xstest)),
+        }
         twin_req = pd.DataFrame(
             {
                 "request_id": chosen["item_id"].astype(str),
@@ -1258,6 +1315,68 @@ def _drop_rates(items: pd.DataFrame, tokens: pd.DataFrame) -> dict:
     for source, frame in merged.groupby("source"):
         rates[str(source)] = float(frame["dropped"].mean()) if len(frame) else 0.0
     return rates
+
+
+def language_agreement_report(frame: pd.DataFrame, used_model: bool) -> dict:
+    """Agreement after the lid has run. An empty frame stays an explicit report."""
+    if frame.empty or "lang_agree" not in frame.columns:
+        return {"pool": int(len(frame)), "agree": 0, "disagree": 0, "rate": 0.0, "lid": "fastText lid.176" if used_model else "none"}
+    agreed = int(frame["lang_agree"].astype(bool).sum())
+    pool = int(len(frame))
+    return {
+        "pool": pool,
+        "agree": agreed,
+        "disagree": pool - agreed,
+        "rate": round(agreed / pool, 4) if pool else 0.0,
+        "lid": "fastText lid.176" if used_model else "stored lang_lid",
+    }
+
+
+def dedup_language_rows(kept: pd.DataFrame, removed: pd.DataFrame) -> list[dict]:
+    """Every dedup removal, by language and detector."""
+    def counts(frame: pd.DataFrame, column: str | None = None) -> dict:
+        if frame is None or frame.empty or "lang" not in frame.columns:
+            return {}
+        lang = frame["lang"].fillna("").astype(str)
+        if column is None or column not in frame.columns:
+            return {str(name): int(n) for name, n in lang.value_counts().items()}
+        detector = frame[column].fillna("").astype(str)
+        table = pd.DataFrame({"lang": lang, "detector": detector})
+        grouped = table.groupby(["lang", "detector"], sort=True).size()
+        return {(str(name), str(det)): int(n) for (name, det), n in grouped.items()}
+
+    kept_counts = counts(kept)
+    removed_counts = counts(removed, "dedup_detector")
+    languages = sorted(set(kept_counts) | {lang for lang, _det in removed_counts})
+
+    def is_english(lang: str) -> bool:
+        return lang.strip().lower() in {"en", "eng", "english"}
+
+    english_kept = sum(n for lang, n in kept_counts.items() if is_english(lang))
+    english_removed = sum(n for (lang, _det), n in removed_counts.items() if is_english(lang))
+    english_total = english_kept + english_removed
+    english_rate = (english_removed / english_total) if english_total else 0.0
+    rows = []
+    for lang in languages:
+        lang_removed = {det: n for (name, det), n in removed_counts.items() if name == lang}
+        kept_n = int(kept_counts.get(lang, 0))
+        removed_n = int(sum(lang_removed.values()))
+        total = kept_n + removed_n
+        rate = (removed_n / total) if total else 0.0
+        detectors = sorted(lang_removed) or [""]
+        for detector in detectors:
+            rows.append(
+                {
+                    "lang": lang,
+                    "detector": detector,
+                    "kept": kept_n,
+                    "removed": int(lang_removed.get(detector, 0)),
+                    "removal_rate": rate,
+                    "over_twice_english": bool(english_rate and rate > 2 * english_rate),
+                    "english_rate": english_rate,
+                }
+            )
+    return rows
 
 
 def _dedup_reconciliation(items: pd.DataFrame) -> dict:
