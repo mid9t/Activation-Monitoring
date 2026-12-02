@@ -77,6 +77,9 @@ def test_recorded_shortfall_passes_and_the_yaml_lists_every_planned_cell():
     assert "allow_shortfall" not in harmful
     assert "allow_shortfall" in spec["tune/adversarial_benign"]
     assert spec["heldout_A2"]["target"] == 1326
+    shared = yaml.safe_load(open("configs/data.yaml"))["shared_group_roles"]
+    assert shared[0]["roles"] == ["heldout_A2", "diag_A2_asis"]
+    assert "D11" in shared[0]["reason"]
     assert spec["heldout_B/xstest"]["target"] == 250
     assert spec["trainval"]["target"] == 7500
     assert spec["trainval"]["tolerance"] == 0.02

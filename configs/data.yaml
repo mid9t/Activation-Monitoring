@@ -42,6 +42,10 @@ cells:
   diag_counterfactual: {target: 1000, tolerance: 0}
   diag_A2_asis: {target: 195, tolerance: 0}
   sidecar_removed: {must_exist: true}
+# A group id may sit in both roles of a declared pair. Any other shared group id fails the build.
+shared_group_roles:
+  - roles: [heldout_A2, diag_A2_asis]
+    reason: "D11: the as-released AutoDAN cell repeats held-out A2"
 # Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.
 wildjailbreak_rows:
   vanilla_harmful: 50050

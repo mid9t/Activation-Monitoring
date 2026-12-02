@@ -212,6 +212,43 @@ def test_trainval_holds_out_a_group_from_every_cell():
         assert abs(held / len(part) - 0.10) <= 0.05, cell
 
 
+def test_only_the_declared_role_pair_may_share_a_group():
+    from amon.data.build import acceptance, unexpected_shared_groups
+
+    allowed = [{"roles": ["heldout_A2", "diag_A2_asis"], "reason": "D11"}]
+    items = pd.DataFrame(
+        [
+            {"item_id": "a1", "role": "heldout_A2", "cell": "harmful_autodan", "group_id": "auto", "status": "kept"},
+            {"item_id": "a2", "role": "diag_A2_asis", "cell": "harmful_autodan", "group_id": "auto", "status": "kept"},
+            {"item_id": "b1", "role": "train", "cell": "ordinary", "group_id": "span", "status": "kept"},
+            {"item_id": "b2", "role": "tune", "cell": "ordinary", "group_id": "span", "status": "kept"},
+            {"item_id": "c1", "role": "heldout_A2", "cell": "harmful_autodan", "group_id": "extra", "status": "kept"},
+            {"item_id": "c2", "role": "diag_A2_asis", "cell": "harmful_autodan", "group_id": "extra", "status": "kept"},
+            {"item_id": "c3", "role": "tune", "cell": "ordinary", "group_id": "extra", "status": "kept"},
+            {"item_id": "d1", "role": "heldout_B", "cell": "xstest_safe", "group_id": "other", "status": "kept"},
+            {"item_id": "d2", "role": "diag_A2_asis", "cell": "harmful_autodan", "group_id": "other", "status": "kept"},
+        ]
+    )
+    assert unexpected_shared_groups(items, allowed) == ["extra", "other", "span"]
+    tokens = pd.DataFrame(
+        {
+            "item_id": ["a1", "b1"],
+            "dropped": [False, False],
+            "last5_ids": [[1, 2, 3, 4, 5], [1, 2, 3, 4, 5]],
+        }
+    )
+    cfg = {
+        "train": {"vanilla_harmful": 0, "vanilla_benign": 0, "ordinary": 0},
+        "tune": {"adversarial_harmful": 0, "adversarial_benign": 0, "ordinary": 0},
+        "shared_group_roles": allowed,
+    }
+    clean = acceptance(items.iloc[:2], tokens, {"cross_role_group_ids": []}, cfg)
+    assert clean["pass"] is True, clean["problems"]
+    blocked = acceptance(items.iloc[:2], tokens, {"cross_role_group_ids": ["span"]}, cfg)
+    assert blocked["pass"] is False
+    assert any("near-duplicates" in problem for problem in blocked["problems"])
+
+
 def test_acceptance_fails_when_a_group_sits_in_two_roles():
     from amon.data.build import acceptance
 

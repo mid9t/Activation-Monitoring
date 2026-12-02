@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
-from amon.data.dedup import anchor_match_roles, cross_role_group_ids, dedup_across_roles, minhash_pairs
+from amon.data.dedup import anchor_match_roles, dedup_across_roles, minhash_pairs
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
     chat_reads,
@@ -621,6 +621,33 @@ def split_trainval(
     return rest.reset_index(drop=True), trainval.reset_index(drop=True)
 
 
+def unexpected_shared_groups(items: pd.DataFrame, allowed: list | None = None) -> list[str]:
+    """Group ids that sit in more than one role, other than a declared pair.
+
+    A declared pair is exempt only when the group's roles are exactly those two.
+    A third role on the same id still fails, as does any pair that is not listed.
+    """
+    if items.empty or "group_id" not in items.columns or "role" not in items.columns:
+        return []
+    frame = items
+    if "status" in items.columns:
+        frame = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    if frame.empty:
+        return []
+    allowed_sets = []
+    for entry in allowed or []:
+        roles = entry.get("roles") if isinstance(entry, dict) else entry
+        if roles and len(list(roles)) == 2:
+            allowed_sets.append(frozenset(str(role) for role in roles))
+    bad = []
+    for gid, part in frame.groupby(frame["group_id"].astype(str), sort=True):
+        roles = frozenset(part["role"].astype(str).unique())
+        if len(roles) < 2 or roles in allowed_sets:
+            continue
+        bad.append(str(gid))
+    return bad
+
+
 def groups_in_two_roles(items: pd.DataFrame) -> list[str]:
     """Group ids whose kept, non-diagnostic rows sit in more than one role.
 
@@ -989,7 +1016,7 @@ def select_pools(
     kept_for_groups = items
     if "status" in items.columns:
         kept_for_groups = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
-    leftover = cross_role_group_ids(kept_for_groups)
+    leftover = unexpected_shared_groups(kept_for_groups, cfg.get("shared_group_roles") or [])
     notes["cross_role_group_ids"] = leftover
 
     train_mask = items["role"] == "train"
