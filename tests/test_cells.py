@@ -58,15 +58,23 @@ def test_recorded_shortfall_passes_and_the_yaml_lists_every_planned_cell():
         "tune/adversarial_harmful": {
             "target": 100,
             "tolerance": 0.05,
-            "allow_shortfall": "draw-once until I-19; dedup against train under D5",
+            "reason": "draw-once until I-19; dedup against train under D5",
         }
     }
-    table = require_cells({"tune/adversarial_harmful": 90}, cells)
-    assert table.iloc[0]["status"] == "shortfall"
+    try:
+        require_cells({"tune/adversarial_harmful": 90}, cells)
+    except ValueError as exc:
+        assert "tune/adversarial_harmful" in str(exc)
+        assert "outside" in str(exc)
+    else:
+        raise AssertionError("a miss outside 5% was accepted")
+    table = require_cells({"tune/adversarial_harmful": 96}, cells)
+    assert table.iloc[0]["status"] == "ok"
     spec = yaml.safe_load(open("configs/data.yaml"))["cells"]
     harmful = spec["tune/adversarial_harmful"]
     assert harmful["tolerance"] == 0.05
-    assert harmful["allow_shortfall"] == "draw-once until I-19; dedup against train under D5"
+    assert harmful["reason"] == "draw-once until I-19; dedup against train under D5"
+    assert "allow_shortfall" not in harmful
     assert "allow_shortfall" in spec["tune/adversarial_benign"]
     assert spec["heldout_A2"]["target"] == 1326
     assert spec["heldout_B/xstest"]["target"] == 250

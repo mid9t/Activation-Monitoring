@@ -334,21 +334,16 @@ def _sample(
             candidate_code=frame["is_code"].fillna(False).astype(bool).tolist() if "is_code" in frame.columns else None,
             anchor_code=anchors["is_code"].fillna(False).astype(bool).tolist() if "is_code" in anchors.columns else None,
         )
-    seen: set[str] = set()
-
     def keep_fn(item_id: str):
         n_user = int(turns.get(item_id, 1) or 1)
         cap = length_cap(roles.get(item_id, ""), n_user, max_tokens)
         n_tokens = tokens.get(item_id)
         if n_tokens is not None and int(n_tokens) > cap:
             return "cap"
+        # D5 removes a row only when it matches another role. Exact repeats of a
+        # prompt are already gone (F1), so a draw does not drop within-role copies.
         if item_id in hits:
             return ("dedup", hits[item_id])
-        text = text_of.get(item_id, "")
-        if text and text in seen:
-            return ("dedup", "duplicate")
-        if text:
-            seen.add(text)
         return "keep"
 
     if refill:
@@ -1221,7 +1216,8 @@ def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
     for name, spec in cells.items():
         present = name in counts
         got = int(counts.get(name, 0))
-        reason = spec.get("allow_shortfall") or ""
+        waiver = spec.get("allow_shortfall") or ""
+        reason = spec.get("reason") or ""
         tolerance = spec.get("tolerance")
         target = spec.get("target")
         if target is None:
@@ -1233,16 +1229,23 @@ def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
                     "target": "",
                     "tolerance": "",
                     "status": status,
-                    "allow_shortfall": reason,
+                    "allow_shortfall": waiver,
+                    "reason": reason,
                 }
             )
             continue
         target = int(target)
+        outside = (
+            tolerance is not None
+            and target
+            and abs(got - target) / target > float(tolerance)
+        )
         if not present or got == 0:
             status = "missing" if not present else "empty"
-        elif tolerance is not None and target and abs(got - target) / target > float(tolerance):
-            status = "shortfall" if reason and got < target else "outside"
-        elif reason and got < target:
+        elif outside:
+            # A recorded reason explains the tolerance. It does not waive it.
+            status = "outside"
+        elif tolerance is None and waiver and got < target:
             status = "shortfall"
         else:
             status = "ok"
@@ -1253,7 +1256,8 @@ def cell_acceptance_table(counts: dict, cells: dict) -> pd.DataFrame:
                 "target": target,
                 "tolerance": "" if tolerance is None else tolerance,
                 "status": status,
-                "allow_shortfall": reason,
+                "allow_shortfall": waiver,
+                "reason": reason,
             }
         )
     return pd.DataFrame(rows)

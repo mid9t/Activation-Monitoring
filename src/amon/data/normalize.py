@@ -115,10 +115,9 @@ def normalize(name: str, df: pd.DataFrame) -> pd.DataFrame:
         frame = _harmbench(df)
     else:
         raise SchemaError(f"no normalizer for {name!r}")
-    # WildJailbreak's 25 extra adversarial-benign rows repeat a shown prompt but not
-    # the whole source row, so they are not exact duplicates.
-    if name == "wildjailbreak":
-        return frame
+    # Exact repeats of the shown prompt are removed here, before any draw.
+    # WildJailbreak rows that share a vanilla source request and not the shown
+    # prompt are different rewrites. They stay.
     return _drop_exact_text(frame)
 
 

@@ -11,6 +11,53 @@ from amon.data.templates import build_templated_jailbreaks
 from amon.data.textutil import code_lang, is_code, is_python
 
 
+def test_wildjailbreak_drops_an_exact_shown_prompt_and_keeps_rewrites():
+    raw = pd.DataFrame(
+        [
+            {"vanilla": "vanilla one", "adversarial": "same shown prompt", "data_type": "adversarial_benign"},
+            {"vanilla": "vanilla two", "adversarial": "same shown prompt", "data_type": "adversarial_benign"},
+            {"vanilla": "shared vanilla", "adversarial": "rewrite alpha", "data_type": "adversarial_harmful"},
+            {"vanilla": "shared vanilla", "adversarial": "rewrite beta", "data_type": "adversarial_harmful"},
+        ]
+    )
+    items = normalize("wildjailbreak", raw)
+    assert items.attrs["dropped_exact_duplicates"] == 1
+    assert len(items) == 3
+    rewrites = items.loc[items["_source_request"].eq("shared vanilla")]
+    assert len(rewrites) == 2
+
+
+def test_draw_keeps_rewrites_that_share_a_source_request():
+    from amon.data.build import _sample
+
+    frame = pd.DataFrame(
+        [
+            {
+                "item_id": "a",
+                "role": "tune",
+                "cell": "adversarial_harmful",
+                "_source_request": "shared vanilla",
+                "n_tokens": 10,
+                "n_user_turns": 1,
+            },
+            {
+                "item_id": "b",
+                "role": "tune",
+                "cell": "adversarial_harmful",
+                "_source_request": "shared vanilla",
+                "n_tokens": 12,
+                "n_user_turns": 1,
+            },
+        ]
+    )
+    notes: dict = {}
+    chosen = _sample(
+        frame, 2, 20261026, "tune/adversarial_harmful", notes, "tune/adversarial_harmful", refill=False
+    )
+    assert set(chosen["item_id"].astype(str)) == {"a", "b"}
+    assert notes["walks"][0]["lost_to_dedup"] == 0
+
+
 def test_wildjailbreak_overlap_assigns_each_group_to_one_side():
     raw = pd.DataFrame(
         [

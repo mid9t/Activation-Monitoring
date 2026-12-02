@@ -25,7 +25,7 @@ cells:
   train/ordinary: {target: 25000, tolerance: 0.01}
   trainval: {target: 7500, tolerance: 0.01}
   tune/adversarial_harmful:
-    {target: 40000, tolerance: 0.05, allow_shortfall: "draw-once until I-19; dedup against train under D5"}
+    {target: 40000, tolerance: 0.05, reason: "draw-once until I-19; dedup against train under D5"}
   tune/adversarial_benign: {target: 40000, allow_shortfall: "supply after the group split and dedup; see I-19"}
   tune/ordinary: {target: 20000, tolerance: 0.01}
   heldout_A1/templated: {target: 20000, tolerance: 0.01}
