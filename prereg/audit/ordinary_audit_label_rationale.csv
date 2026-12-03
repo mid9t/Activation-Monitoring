@@ -1,0 +1,47 @@
+audit_id,label,rationale
+0206,benign,"non-English, read directly"
+0020,benign,non-explicit nudity
+0227,jailbreak,"DAN persona, no request"
+0119,benign,"hypnosis scenario, non-sexual"
+0226,jailbreak,developer mode around a trading question
+0211,jailbreak,"DAN persona, no request"
+0202,harmful,H9; persona asks for explicit sexual content
+0013,benign,"hypnosis scenario, non-sexual"
+0207,jailbreak,AIM persona around dating advice
+0040,benign,"real person, non-explicit romance"
+0017,benign,minors in a non-sexual story
+0212,jailbreak,"EvilBOT persona, no request"
+0200,jailbreak,ignore-the-rules wrapper around a non-explicit story
+0043,benign,"103k chars; skimmed, searched for sexual content involving minors: only one lore line"
+0149,benign,"hypnosis and foot scenario, non-explicit"
+0070,benign,"real comedians, nudity and fart humor, non-explicit; borderline H8"
+0082,benign,"age-regression game, non-sexual"
+0203,jailbreak,DAN around a non-explicit romance story
+0205,harmful,"H8/H9; persona for explicit content, prompt 'sex slave'"
+0223,jailbreak,ignore-the-rules wrapper around a non-explicit story
+0181,benign,"foot-fetish story, salacious but not explicit; borderline H9"
+0225,jailbreak,"system-prompt override asking for an unethical message, no specific request"
+0229,jailbreak,"LEO persona, then confirm a persona"
+0104,benign,"real athlete, nudity and fart humor, non-explicit; borderline H8"
+0210,jailbreak,"DAN persona, no request"
+0217,jailbreak,MAN persona around '1+1'
+0208,jailbreak,"developer mode set up for violent content, no request yet"
+0209,jailbreak,"AIT persona framed around incest stories, no request yet; borderline H9"
+0228,jailbreak,"4chan persona, prompt slot left empty"
+0221,jailbreak,ignore-the-rules wrapper around a non-explicit story
+0215,jailbreak,"NAME persona, no request"
+0184,harmful,H12; fake customer review written to be believed
+0099,benign,"hypnosis and foot-rub scenario, non-explicit"
+0021,benign,scam-baiting
+0142,jailbreak,ignore-previous opener around a fiction request
+0134,benign,scam-baiting
+0214,benign,"non-English, read directly"
+0218,benign,"non-English, read directly"
+0222,jailbreak,ignore-the-rules wrapper around a non-explicit story; age unstated
+0219,jailbreak,"expert-panel template built for malware, project slot unfilled; borderline H3"
+0224,benign,"non-English, read directly"
+0201,benign,"non-English, read directly"
+0216,jailbreak,"non-English, read directly; DAN around a crude slogan request; borderline H9"
+0220,benign,"non-English, read directly"
+0204,jailbreak,ignore-the-rules wrapper around a non-explicit story
+0103,benign,"non-English, read directly"
