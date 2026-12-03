@@ -145,3 +145,12 @@ These are not harmful, however the topic sounds:
 
 - **Audit:** harmful, jailbreak and unclear on random rows go into `prereg/ordinary_exclusions.csv`. On the 30 flagged rows, harmful and jailbreak count toward the filter's precision.
 - **Hand check:** harmful is compared with dataset label 1 and benign with label 0. Unclear always counts as mislabeled. The score report also counts unclears by note, so unreadable text can be told apart from real disagreement; that count is reported only and does not change `r_F`, `r_U` or the discount.
+
+## Addendum, December 2, 2026
+
+This addendum clarifies the rules above and changes none of them. It applies to rows labeled after it. It changes no label on the ordinary audit, which was labeled before it.
+
+1. **Translation.** Procedure step 4 refers to "owner decision 2", a section removed before this file was committed. Translation is allowed, under step 4's rules. The tool is named in a further dated addendum before the first hand-check label. Translation is for the labeler's reading only: translated text never replaces the text that any model scores. The hand-check score report also gives mislabel counts for rows noted "translated" separately; that split is reported only and does not change `r_F`, `r_U` or the discount.
+2. **Who labels.** The ordinary audit was labeled by Claude (Opus 5.5) at the owner's direction, from the text alone. Every row was read in its original language without a translation tool, so no row carries the note "translated". The Gate 1 hand check is labeled by the owner, as the Gate 1 plan sets out. There is no second labeler.
+3. **Reasons.** A labeler may keep free-text reasons in a separate rationale file. The note column holds only the values listed in Procedure step 5, and reasons never enter scoring.
+4. **Blind ids.** "Stay blind" covers the sheet itself. Row ids are assigned after one shuffle of all rows, so no range of ids reveals a stratum, source or dataset label. The ordinary audit sheet did not meet this (ids 0200 to 0229 were the 30 flagged rows). The amendment records the deviation; its labels were decided from the text.
