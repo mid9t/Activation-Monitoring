@@ -18,7 +18,7 @@ from amon.data.normalize import attach_strongreject_categories, require_one_role
 from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
-from amon.provenance import publish_manifest, require_clean_tree, sha256_file, write_manifest
+from amon.provenance import git_state, publish_manifest, require_clean_tree, sha256_file, write_manifest
 
 SOURCES = (
     "wildjailbreak",
@@ -118,7 +118,13 @@ def main(argv: list[str] | None = None) -> int:
     rubric_sha = sha256_file(rubric) if rubric.is_file() else None
     # A generated memo stays with the other stage 01 outputs. prereg/ is the
     # pre-registration, and the build does not write there.
-    write_draft(root / "processed" / "reports" / "gate1_memo.draft.md", hashes, int(data_cfg["seed"]), rubric_sha)
+    write_draft(
+        root / "processed" / "reports" / "gate1_memo.draft.md",
+        hashes,
+        int(data_cfg["seed"]),
+        rubric_sha,
+        git_state().get("commit"),
+    )
     print(verdict)
     if not verdict["pass"]:
         print("stage 01 acceptance failed", file=sys.stderr)

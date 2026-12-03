@@ -98,10 +98,18 @@ def test_stage_01_writes_nothing_under_prereg(tmp_path):
         if "prereg/" in line and any(call in line for call in writers):
             raise AssertionError(f"stage 01 writes under prereg/ at line {lineno}: {line.strip()}")
     draft = tmp_path / "processed" / "reports" / "gate1_memo.draft.md"
-    write_draft(draft, {"train": "abc"}, 20261026, "rubric-hash")
+    write_draft(draft, {"train": "abc"}, 20261026, "rubric-hash", "abc123")
+    text = draft.read_text()
     assert draft.is_file()
     assert "prereg" not in draft.relative_to(tmp_path).parts
-    assert "rubric-hash" in draft.read_text()
+    assert "rubric-hash" in text
+    assert "abc123" in text
+    assert "`train`: `abc`" in text
+    assert "20261026" in text
+    assert "prereg/gate1_memo.md" in text
+    assert "prereg/amendments/" in text
+    for rule in ("Kill criterion", "weight 5", "AUROC", "Holm"):
+        assert rule not in text
 
 
 def test_publish_manifest_writes_to_amon_manifests_dir(tmp_path, monkeypatch):
