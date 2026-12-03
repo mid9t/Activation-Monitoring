@@ -212,7 +212,9 @@ def score_audit(sheet: pd.DataFrame, key: pd.DataFrame) -> dict:
     labels = joined["label"].fillna("").astype(str).str.strip().str.lower()
     random = joined["kind"].eq("random")
     flagged = joined["kind"].eq("flagged")
-    residual_hit = labels.isin(["harmful", "unclear"])
+    # Rubric, "How scoring reads your labels": harmful, jailbreak, and unclear
+    # on a random row are excluded. Harmful or jailbreak on a flagged row is a hit.
+    residual_hit = labels.isin(["harmful", "jailbreak", "unclear"])
     precision_hit = labels.isin(["harmful", "jailbreak"])
     residual_k = int((random & residual_hit).sum())
     residual_n = int(random.sum())

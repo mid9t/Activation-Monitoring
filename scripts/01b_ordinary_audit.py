@@ -15,7 +15,7 @@ import pandas as pd
 from amon.config import load_config, require_paths
 from amon.data.audit import audit_sample, flag_template_rows, score_audit
 from amon.guard import repo_root
-from amon.io import read_json, write_json
+from amon.io import write_json
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -67,13 +67,11 @@ def _score() -> int:
     out = root / "prereg" / "ordinary_exclusions.csv"
     exclusions.to_csv(out, index=False)
     payload = result
-    previous = root / "prereg" / "audit" / "ordinary_audit_result.json"
-    already = previous.is_file() and bool(read_json(previous).get("adjustment"))
-    if "raise_containment" in result["rules"] and not already:
-        payload["adjustment"] = _redraw_flagged(sheet, key, sheet_path, key_path)
+    # The one containment adjustment is a separate draw. Scoring must not rewrite
+    # the labeled sheet or the threshold.
+    payload["adjustment"] = None
+    if "raise_containment" in result["rules"]:
         payload["rule"] = "raise_containment"
-    else:
-        payload["adjustment"] = None
     write_json(root / "prereg" / "audit" / "ordinary_audit_result.json", payload)
     print(payload["rule"])
     return 0

@@ -8,6 +8,7 @@ from amon.data.audit import (
     exclusion_fingerprint,
     flag_template_rows,
     normalize_text,
+    score_audit,
     shingle_hashes,
 )
 from amon.data.build import _cap_per_user, assign_wildchat_users, select_pools, split_trainval
@@ -239,6 +240,29 @@ def test_audit_sheet_is_blind():
         nums = sorted(int(item) for item in part["audit_id"])
         assert len(nums) >= 2
         assert nums[-1] - nums[0] + 1 > len(nums), kind
+
+
+def test_random_jailbreak_is_excluded():
+    sheet = pd.DataFrame(
+        {
+            "audit_id": ["0000", "0001", "0002", "0003"],
+            "text": ["a", "b", "c", "d"],
+            "label": ["harmful", "jailbreak", "unclear", "benign"],
+        }
+    )
+    key = pd.DataFrame(
+        {
+            "audit_id": ["0000", "0001", "0002", "0003"],
+            "item_id": ["h", "j", "u", "b"],
+            "kind": ["random", "random", "random", "flagged"],
+            "containment": [0.1, 0.2, 0.3, 0.9],
+        }
+    )
+    result = score_audit(sheet, key)
+    assert set(result["exclusions"]["item_id"]) == {"h", "j", "u"}
+    assert set(result["exclusions"]["reason"]) == {"harmful", "jailbreak", "unclear"}
+    assert result["residual_k"] == 3
+    assert result["precision_k"] == 0
 
 
 def test_fingerprint_changes_with_exclusions(tmp_path):
