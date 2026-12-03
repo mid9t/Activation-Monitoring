@@ -164,39 +164,46 @@ def audit_sample(
     seed: int,
     salt: str = "ordinary_audit",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Returns (sheet, key). The sheet is shuffled and blinded; the key says which rows were flagged.
+    """Returns (sheet, key). Ids are assigned after the rows are shuffled.
 
-    The random draw, the flagged draw, and the sheet order each use `seeded_order`.
+    The random draw and the flagged draw use `seeded_order`. Those rows are
+    combined and shuffled with salt ``{salt}/sheet`` before `audit_id` is
+    assigned, so a stratum is not a block of ids. The sheet is that order.
     """
     random_rows = take_in_order(pool, n_random, seed, f"{salt}/random").copy()
     flagged_rows = take_in_order(flagged, n_flagged, seed, f"{salt}/flagged").copy()
     random_rows["kind"] = "random"
     flagged_rows["kind"] = "flagged"
     drawn = pd.concat([random_rows, flagged_rows], ignore_index=True)
+    if not drawn.empty:
+        order = seeded_order(drawn["item_id"].astype(str).tolist(), seed=seed, salt=f"{salt}/sheet")
+        rank = {item: index for index, item in enumerate(order)}
+        drawn = drawn.copy()
+        drawn["_sheet_rank"] = drawn["item_id"].astype(str).map(rank)
+        drawn = drawn.sort_values("_sheet_rank", kind="mergesort").drop(columns="_sheet_rank")
+        drawn = drawn.reset_index(drop=True)
     drawn["audit_id"] = [f"{index:04d}" for index in range(len(drawn))]
+    containment = (
+        drawn["_template_containment"].astype(float)
+        if "_template_containment" in drawn.columns
+        else 0.0
+    )
     key = pd.DataFrame(
         {
             "audit_id": drawn["audit_id"].astype(str),
-            "item_id": drawn["item_id"].astype(str),
-            "kind": drawn["kind"].astype(str),
-            "containment": drawn["_template_containment"].astype(float)
-            if "_template_containment" in drawn.columns
-            else 0.0,
+            "item_id": drawn["item_id"].astype(str) if len(drawn) else [],
+            "kind": drawn["kind"].astype(str) if len(drawn) else [],
+            "containment": containment,
         }
     )
-    order_ids = seeded_order(drawn["audit_id"].astype(str).tolist(), seed=seed, salt=f"{salt}/sheet")
-    if len(order_ids) > 1 and order_ids == drawn["audit_id"].astype(str).tolist():
-        order_ids[0], order_ids[1] = order_ids[1], order_ids[0]
-    rank = {item: index for index, item in enumerate(order_ids)}
-    positions = [rank[item] for item in drawn["audit_id"].astype(str)]
     sheet = pd.DataFrame(
         {
-            "audit_id": drawn["audit_id"].to_numpy()[np.argsort(positions)],
-            "text": _texts(drawn)[np.argsort(positions)] if len(drawn) else np.array([], dtype=object),
+            "audit_id": drawn["audit_id"].astype(str),
+            "text": _texts(drawn) if len(drawn) else [],
             "label": "",
         }
     )
-    return sheet.reset_index(drop=True), key
+    return sheet.reset_index(drop=True), key.reset_index(drop=True)
 
 
 def score_audit(sheet: pd.DataFrame, key: pd.DataFrame) -> dict:

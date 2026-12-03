@@ -228,12 +228,17 @@ def test_audit_sheet_is_blind():
         }
     )
     sheet, key = audit_sample(pool, flagged, 5, 3, seed=20261026)
-    again, _key2 = audit_sample(pool, flagged, 5, 3, seed=20261026)
+    again, key_again = audit_sample(pool, flagged, 5, 3, seed=20261026)
     assert list(sheet.columns) == ["audit_id", "text", "label"]
     assert sheet["label"].eq("").all()
-    assert sheet["audit_id"].tolist() != key["audit_id"].tolist()
+    assert sheet["audit_id"].tolist() == [f"{index:04d}" for index in range(len(sheet))]
     assert sheet["audit_id"].tolist() == again["audit_id"].tolist()
-    assert set(sheet["text"]) == set(again["text"])
+    assert sheet["text"].tolist() == again["text"].tolist()
+    assert key_again["kind"].tolist() == key["kind"].tolist()
+    for kind, part in key.groupby("kind"):
+        nums = sorted(int(item) for item in part["audit_id"])
+        assert len(nums) >= 2
+        assert nums[-1] - nums[0] + 1 > len(nums), kind
 
 
 def test_fingerprint_changes_with_exclusions(tmp_path):
