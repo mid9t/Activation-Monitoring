@@ -116,13 +116,15 @@ def main(argv: list[str] | None = None) -> int:
     publish_manifest(manifest, "01_build_data.json")
     rubric = Path("prereg/rubric.md")
     rubric_sha = sha256_file(rubric) if rubric.is_file() else None
-    write_draft(Path("prereg/gate1_memo.draft.md"), hashes, int(data_cfg["seed"]), rubric_sha)
+    # A generated memo stays with the other stage 01 outputs. prereg/ is the
+    # pre-registration, and the build does not write there.
+    write_draft(root / "processed" / "reports" / "gate1_memo.draft.md", hashes, int(data_cfg["seed"]), rubric_sha)
     print(verdict)
     if not verdict["pass"]:
         print("stage 01 acceptance failed", file=sys.stderr)
         return 1
     print(
-        "CHECKPOINT 1. The draft is prereg/gate1_memo.draft.md. "
+        "CHECKPOINT 1. The draft is processed/reports/gate1_memo.draft.md. "
         "prereg/gate1_memo.md was not modified. The owner reviews, commits, and tags gate1-prereg. "
         "The agent does not tag it.",
         file=sys.stderr,

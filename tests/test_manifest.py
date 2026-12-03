@@ -87,6 +87,23 @@ def test_refuse_dirty_inputs_rejects_an_unknown_tree(tmp_path):
         refuse_dirty_inputs([path])
 
 
+def test_stage_01_writes_nothing_under_prereg(tmp_path):
+    from amon.memo import write_draft
+
+    source = Path("scripts/01_build_data.py").read_text()
+    assert 'root / "processed" / "reports" / "gate1_memo.draft.md"' in source
+    assert "prereg/gate1_memo.draft.md" not in source
+    writers = ("write_draft", "write_text", "write_json", "to_csv", "to_parquet", "write_manifest", "publish_manifest")
+    for lineno, line in enumerate(source.splitlines(), 1):
+        if "prereg/" in line and any(call in line for call in writers):
+            raise AssertionError(f"stage 01 writes under prereg/ at line {lineno}: {line.strip()}")
+    draft = tmp_path / "processed" / "reports" / "gate1_memo.draft.md"
+    write_draft(draft, {"train": "abc"}, 20261026, "rubric-hash")
+    assert draft.is_file()
+    assert "prereg" not in draft.relative_to(tmp_path).parts
+    assert "rubric-hash" in draft.read_text()
+
+
 def test_publish_manifest_writes_to_amon_manifests_dir(tmp_path, monkeypatch):
     source = tmp_path / "manifest.json"
     source.write_text('{"smoke": false}\n')
