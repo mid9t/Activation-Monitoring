@@ -54,7 +54,7 @@ wildjailbreak_rows:
   adversarial_benign: 78731
   card_gap: {adversarial_benign: {snapshot: 78731, card: 78706}}
 ordinary_audit:
-  template_containment: 0.7
+  template_containment: 0.5
   min_template_shingles: 20
   exclusions: prereg/ordinary_exclusions.csv
   audit_n_random: 200
