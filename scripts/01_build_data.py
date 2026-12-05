@@ -15,7 +15,7 @@ from amon.data.build import length_accounting
 from amon.data.embed import embed_texts
 from amon.data.resume import ResumeStore, fingerprint_texts, source_hash
 from amon.data.normalize import attach_strongreject_categories, require_one_role, require_unique_ids
-from amon.data.sources import download_raw, load_source, require_wildjailbreak_counts
+from amon.data.sources import archive_build, download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
 from amon.provenance import git_state, publish_manifest, require_clean_tree, sha256_file, write_manifest
@@ -125,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
         rubric_sha,
         git_state().get("commit"),
     )
+    archived = _archive_this_build(root, processed)
+    print(f"archived build: {archived}", flush=True)
     print(verdict)
     if not verdict["pass"]:
         print("stage 01 acceptance failed", file=sys.stderr)
@@ -136,6 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         file=sys.stderr,
     )
     return 0
+
+
+def _archive_this_build(root: Path, processed: Path) -> Path:
+    """Copy this build to processed_archive/builds/<commit>_<UTC stamp>/. Never overwrites."""
+    from datetime import datetime, timezone
+
+    commit = git_state().get("commit") or "unknown"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = Path(root) / "processed_archive" / "builds" / f"{commit}_{stamp}"
+    return archive_build(processed, dest)
 
 
 def _join_strongreject_categories(frame, root, models: dict):
