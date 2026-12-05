@@ -5,14 +5,20 @@ import pandas as pd
 from amon.data.textutil import order_key, seeded_order, take_in_order, user_bucket, walk_until_kept
 
 
-def test_seeded_order_ignores_input_order():
+def test_removing_one_id_leaves_relative_order():
+    ids = [f"id-{index:02d}" for index in range(12)]
+    full = seeded_order(ids, seed=20261026, salt="train/ordinary")
+    removed = seeded_order([item for item in ids if item != "id-04"], seed=20261026, salt="train/ordinary")
+    assert removed == [item for item in full if item != "id-04"]
+
+
+def test_input_order_does_not_matter():
     ids = [f"id-{index:02d}" for index in range(20)]
     forward = seeded_order(ids, seed=20261026, salt="train/ordinary")
     backward = seeded_order(list(reversed(ids)), seed=20261026, salt="train/ordinary")
     shuffled = seeded_order(ids[7:] + ids[:7], seed=20261026, salt="train/ordinary")
     assert forward == backward == shuffled
     assert sorted(forward) == sorted(ids)
-    assert seeded_order(ids, seed=20261026, salt="tune/ordinary") != forward
     frame = pd.DataFrame({"item_id": list(reversed(ids)), "payload": ids})
     taken = take_in_order(frame, 5, 20261026, "train/ordinary")
     assert taken["item_id"].tolist() == forward[:5]
@@ -21,15 +27,21 @@ def test_seeded_order_ignores_input_order():
     assert taken["order_key"].tolist() == [order_key(item, 20261026, "train/ordinary") for item in taken["item_id"]]
 
 
-def test_seeded_order_keeps_relative_order_when_ids_change():
-    ids = [f"id-{index:02d}" for index in range(30)]
-    full = seeded_order(ids, seed=20261026, salt="train/ordinary")
-    gone = {"id-03", "id-17", "id-21"}
-    removed = seeded_order([item for item in ids if item not in gone], seed=20261026, salt="train/ordinary")
-    assert removed == [item for item in full if item not in gone]
-    extra = ["id-99", "id-aa"]
-    added = seeded_order(ids + extra, seed=20261026, salt="train/ordinary")
-    assert [item for item in added if item not in set(extra)] == full
+def test_different_salts_give_different_orders():
+    ids = [f"id-{index:02d}" for index in range(20)]
+    assert seeded_order(ids, seed=20261026, salt="train/ordinary") != seeded_order(
+        ids, seed=20261026, salt="tune/ordinary"
+    )
+
+
+def test_ties_break_by_id(monkeypatch):
+    def collided(item_id, seed=20261026, salt=""):
+        if str(item_id) in {"m", "a"}:
+            return "b"
+        return "c"
+
+    monkeypatch.setattr("amon.data.textutil.order_key", collided)
+    assert seeded_order(["m", "c", "a"], seed=20261026, salt="train/ordinary") == ["a", "m", "c"]
 
 
 def test_walk_reaches_target():

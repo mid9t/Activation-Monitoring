@@ -141,7 +141,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _archive_this_build(root: Path, processed: Path) -> Path:
-    """Copy this build to processed_archive/builds/<commit>_<UTC stamp>/. Never overwrites."""
+    """Copy this build to processed_archive/builds/<commit>_<UTC stamp>/. Never overwrites.
+
+    A per-cell diff does not use the fa173b0 archive. Its baseline is the first
+    double rebuild whose draws use the keyed-hash order.
+    """
     from datetime import datetime, timezone
 
     commit = git_state().get("commit") or "unknown"
