@@ -10,6 +10,7 @@ import pandas as pd
 
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
 from amon.data.dedup import anchor_match_roles, dedup_across_roles, minhash_pairs
+from amon.data.fate import assign_fates, kept_ids as fate_kept_ids, visited_rows
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
     chat_reads,
@@ -38,7 +39,6 @@ from amon.data.textutil import (
     salt_for,
     seeded_order,
     user_bucket,
-    walk_until_kept,
 )
 
 # Documented exclusions. The address itself is not stored here.
@@ -338,7 +338,6 @@ def _sample(
     turns = dict(zip(ids, frame["n_user_turns"].tolist())) if "n_user_turns" in frame.columns else {}
     roles = dict(zip(ids, frame["role"].astype(str))) if "role" in frame.columns else {}
     hits: dict[str, dict] = {}
-    removed_ids: list[str] = []
     if anchors is not None and not anchors.empty and dedup_cfg is not None:
         hits = anchor_match_roles(
             ids,
@@ -352,47 +351,42 @@ def _sample(
             candidate_code=frame["is_code"].fillna(False).astype(bool).tolist() if "is_code" in frame.columns else None,
             anchor_code=anchors["is_code"].fillna(False).astype(bool).tolist() if "is_code" in anchors.columns else None,
         )
-    def keep_fn(item_id: str):
+
+    def failure(item_id: str):
         n_user = int(turns.get(item_id, 1) or 1)
         cap = length_cap(roles.get(item_id, ""), n_user, max_tokens)
         n_tokens = tokens.get(item_id)
         if n_tokens is not None and int(n_tokens) > cap:
-            return "cap"
+            return {"reason": "length_cap"}
         # D5 removes a row only when it matches another role. Exact repeats of a
         # prompt are already gone (F1), so a draw does not drop within-role copies.
         if item_id in hits:
-            removed_ids.append(item_id)
-            return ("dedup", hits[item_id]["role"])
-        return "keep"
+            hit = hits[item_id]
+            return {
+                "reason": "dedup_cross_role",
+                "matched_item_id": hit.get("matched_item_id", ""),
+                "detector": hit.get("detector", ""),
+                "score": hit.get("score"),
+            }
+        return None
 
-    if refill:
-        result = walk_until_kept(ids, seed, salt, n, keep_fn)
-        kept_ids = result["kept"]
-    else:
-        order = seeded_order(ids, seed=seed, salt=salt)[: min(int(n), len(ids))]
-        kept_ids = []
-        lost_cap = 0
-        lost_dedup = 0
-        by_role: dict[str, int] = {}
-        for item_id in order:
-            decision = keep_fn(item_id)
-            role = ""
-            if isinstance(decision, tuple):
-                decision, role = decision
-            if decision == "keep":
-                kept_ids.append(item_id)
-            elif decision == "cap":
-                lost_cap += 1
-            elif decision == "dedup":
-                lost_dedup += 1
-                by_role[str(role or "unspecified")] = by_role.get(str(role or "unspecified"), 0) + 1
-        result = {
-            "candidates_drawn": len(order),
-            "lost_to_cap": lost_cap,
-            "lost_to_dedup": lost_dedup,
-            "lost_to_dedup_by_role": by_role,
-            "pool_exhausted": len(kept_ids) < n and len(order) >= len(ids),
-        }
+    fate = assign_fates(frame, n, failure, seed, salt, refill=refill)
+    kept_ids = fate_kept_ids(fate)
+    looked = visited_rows(fate, n, refill)
+    lost_cap = int(looked["reason"].eq("length_cap").sum()) if len(looked) else 0
+    lost_dedup = int(looked["reason"].eq("dedup_cross_role").sum()) if len(looked) else 0
+    by_role: dict[str, int] = {}
+    removed_ids = looked.loc[looked["reason"].eq("dedup_cross_role"), "item_id"].astype(str).tolist() if len(looked) else []
+    for item_id in removed_ids:
+        role = str(hits[item_id].get("role") or "unspecified")
+        by_role[role] = by_role.get(role, 0) + 1
+    result = {
+        "candidates_drawn": int(len(looked)),
+        "lost_to_cap": lost_cap,
+        "lost_to_dedup": lost_dedup,
+        "lost_to_dedup_by_role": by_role,
+        "pool_exhausted": len(kept_ids) < n and (refill or len(ids) <= int(n)),
+    }
     if notes is not None:
         notes.setdefault("walks", []).append(
             {
@@ -406,6 +400,7 @@ def _sample(
                 "pool_exhausted": result["pool_exhausted"],
             }
         )
+        notes.setdefault("fates", {})[name or salt] = fate
     rank = {item: index for index, item in enumerate(kept_ids)}
     chosen = frame.loc[frame["item_id"].astype(str).isin(rank)].copy()
     chosen["_draw_rank"] = chosen["item_id"].astype(str).map(rank)
@@ -914,6 +909,8 @@ def select_pools(
     notes["harmbench_topup"] = 0
     notes["a1_template_ids"] = template_frame["template_id"].astype(str).tolist() if not template_frame.empty else []
     notes["a1_template_candidates"] = int(template_frame.attrs.get("n_candidates", len(template_frame)))
+    if template_frame.attrs.get("fate") is not None:
+        notes.setdefault("fates", {})["heldout_A1/templates"] = template_frame.attrs["fate"]
     train_harm_texts = set(train_h["_source_request"].map(lambda text: str(text).strip().lower()))
     requests = requests.loc[~requests["_source_request"].astype(str).str.strip().str.lower().isin(train_harm_texts)]
     if template_tok is not None:

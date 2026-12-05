@@ -240,6 +240,8 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         path = root / models["language_id"]["file"]
         return predict_lid(texts, path)
 
+    from amon.data.fate import write_fate_tables
+
     items, notes = select_pools(
         frames,
         data_cfg,
@@ -250,6 +252,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         template_tok=template_tok,
         embed_fn_multilingual=embed_fn_multilingual,
     )
+    write_fate_tables(notes.pop("fates", {}), root / "processed" / "pools")
     resume.save_selected(items, notes, selected_fp)
     print(f"saved selected items: {len(items)}", flush=True)
     return items, notes

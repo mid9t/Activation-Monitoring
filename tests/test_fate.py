@@ -1,0 +1,94 @@
+"""Fate tables keep the first N rows that pass, in keyed-hash order."""
+
+import pandas as pd
+
+from amon.data.fate import REASONS, assign_fates, kept_ids
+
+
+def _frame(ids):
+    return pd.DataFrame({"item_id": ids, "user_id": [f"u-{item}" for item in ids]})
+
+
+def _failure(over_cap, dedup):
+    def failure(item_id):
+        if item_id in over_cap:
+            return {"reason": "length_cap"}
+        match = dedup.get(item_id)
+        if match:
+            return {
+                "reason": "dedup_cross_role",
+                "matched_item_id": match["matched_item_id"],
+                "detector": match["detector"],
+                "score": match["score"],
+            }
+        return None
+
+    return failure
+
+
+def test_every_candidate_has_one_row_and_kept_are_the_first_passers():
+    ids = [f"id-{index:02d}" for index in range(8)]
+    table = assign_fates(
+        _frame(ids),
+        n_keep=3,
+        failure=_failure({"id-01"}, {"id-03": {"matched_item_id": "anchor", "detector": "minhash", "score": 0.91}}),
+        seed=20261026,
+        salt="train/ordinary",
+        refill=True,
+    )
+    assert table["item_id"].is_unique
+    assert set(table["item_id"]) == set(ids)
+    assert table["order_key"].is_monotonic_increasing
+    not_dropped = table.loc[table["fate"].ne("dropped"), "item_id"].tolist()
+    assert kept_ids(table) == not_dropped
+    assert len(kept_ids(table)) == 3
+    dedup = table.loc[table["reason"].eq("dedup_cross_role")].iloc[0]
+    assert dedup["matched_item_id"] == "anchor"
+    assert dedup["detector"] == "minhash"
+    assert dedup["score"] == 0.91
+    assert set(table.loc[table["fate"].eq("dropped"), "reason"]) <= set(REASONS)
+    assert len(table) == (table["fate"].eq("kept").sum() + table["fate"].eq("dropped").sum())
+
+
+def test_draw_once_does_not_refill_a_loss():
+    from amon.data.textutil import seeded_order
+
+    ids = [f"id-{index:02d}" for index in range(6)]
+    first = seeded_order(ids, seed=20261026, salt="cell")[0]
+    failure = _failure({first}, {})
+    walked = assign_fates(_frame(ids), 2, failure, 20261026, "cell", refill=True)
+    once = assign_fates(_frame(ids), 2, failure, 20261026, "cell", refill=False)
+    assert len(kept_ids(walked)) == 2
+    assert kept_ids(once) == [item for item in seeded_order(ids, seed=20261026, salt="cell")[:2] if item != first]
+    assert len(kept_ids(once)) == 1
+
+
+def test_sample_fate_matches_the_kept_rows():
+    from amon.data.build import _sample
+
+    ids = [f"id-{index:02d}" for index in range(8)]
+    frame = pd.DataFrame(
+        {
+            "item_id": ids,
+            "user_id": ["u"] * len(ids),
+            "n_tokens": [10] * len(ids),
+            "n_user_turns": [1] * len(ids),
+            "role": ["train"] * len(ids),
+        }
+    )
+    frame.loc[frame["item_id"].eq(ids[0]), "n_tokens"] = 5000
+    notes: dict = {}
+    chosen = _sample(frame, 3, 20261026, "train/ordinary", notes, "train/ordinary", refill=True, max_tokens=100)
+    fate = notes["fates"]["train/ordinary"]
+    assert set(fate["item_id"]) == set(ids)
+    assert fate["item_id"].is_unique
+    assert fate.loc[fate["fate"].eq("kept"), "item_id"].tolist() == chosen["item_id"].tolist()
+    assert int(fate["reason"].eq("length_cap").sum()) == 1
+
+
+def test_reason_counts_have_nothing_unaccounted():
+    ids = [f"id-{index:02d}" for index in range(5)]
+    table = assign_fates(_frame(ids), 2, _failure({"id-02"}, {}), 20261026, "cell", refill=True)
+    counted = int(table["fate"].eq("kept").sum()) + int(table["reason"].isin(REASONS).sum())
+    assert counted == len(table)
+    assert int((table["reason"].eq("") & table["fate"].eq("dropped")).sum()) == 0

@@ -61,30 +61,42 @@ def select_templates(
     The decode runs before the duplicate drop, the 1,500-token filter, and the
     train/tune near-duplicate filter. `tok.encode` counts tokens of the decoded text.
     """
+    from amon.data.fate import assign_fates, kept_ids
+
     frame = templates.copy()
     frame["text"] = frame["text"].map(decode_template_once)
     frame = frame.drop_duplicates(subset=["text"]).reset_index(drop=True)
     if frame.empty or n <= 0:
         return frame.iloc[0:0]
+    long: set[str] = set()
     if tok is not None and max_tokens:
-        keep = []
-        for text in frame["text"].astype(str).tolist():
+        for template_id, text in zip(frame["template_id"].astype(str), frame["text"].astype(str)):
             ids = tok.encode(text, add_special_tokens=False)
             if hasattr(ids, "ids"):
                 ids = ids.ids
-            keep.append(len(list(ids)) <= int(max_tokens))
-        frame = frame.loc[keep].reset_index(drop=True)
-    if reference_texts and dedup_cfg and not frame.empty:
-        frame = _drop_near_train(frame, reference_texts, dedup_cfg)
-    if frame.empty:
-        return frame
-    order = seeded_order(frame["template_id"].astype(str).tolist(), seed=seed, salt=salt)
-    chosen = order[: min(int(n), len(order))]
+            if len(list(ids)) > int(max_tokens):
+                long.add(template_id)
+    short = frame.loc[~frame["template_id"].astype(str).isin(long)]
+    near: set[str] = set()
+    if reference_texts and dedup_cfg and not short.empty:
+        survived = _drop_near_train(short, reference_texts, dedup_cfg)
+        near = set(short["template_id"].astype(str)) - set(survived["template_id"].astype(str))
+
+    def failure(item_id: str):
+        if item_id in long:
+            return {"reason": "length_cap"}
+        if item_id in near:
+            return {"reason": "dedup_cross_role", "detector": "minhash"}
+        return None
+
+    fate = assign_fates(frame, n, failure, seed, salt, refill=True, id_col="template_id")
+    chosen = kept_ids(fate)
     rank = {item: index for index, item in enumerate(chosen)}
     kept = frame.loc[frame["template_id"].astype(str).isin(rank)].copy()
     kept["_draw_rank"] = kept["template_id"].astype(str).map(rank)
     kept = kept.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank").reset_index(drop=True)
-    kept.attrs["n_candidates"] = int(len(frame))
+    kept.attrs["n_candidates"] = int(len(frame) - len(long) - len(near))
+    kept.attrs["fate"] = fate
     return kept
 
 
