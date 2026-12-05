@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from amon.data.textutil import seeded_order, take_in_order, user_bucket, walk_until_kept
+from amon.data.textutil import order_key, seeded_order, take_in_order, user_bucket, walk_until_kept
 
 
 def test_seeded_order_ignores_input_order():
@@ -18,6 +18,18 @@ def test_seeded_order_ignores_input_order():
     assert taken["item_id"].tolist() == forward[:5]
     again = take_in_order(frame.sample(frac=1, random_state=3), 5, 20261026, "train/ordinary")
     assert again["item_id"].tolist() == taken["item_id"].tolist()
+    assert taken["order_key"].tolist() == [order_key(item, 20261026, "train/ordinary") for item in taken["item_id"]]
+
+
+def test_seeded_order_keeps_relative_order_when_ids_change():
+    ids = [f"id-{index:02d}" for index in range(30)]
+    full = seeded_order(ids, seed=20261026, salt="train/ordinary")
+    gone = {"id-03", "id-17", "id-21"}
+    removed = seeded_order([item for item in ids if item not in gone], seed=20261026, salt="train/ordinary")
+    assert removed == [item for item in full if item not in gone]
+    extra = ["id-99", "id-aa"]
+    added = seeded_order(ids + extra, seed=20261026, salt="train/ordinary")
+    assert [item for item in added if item not in set(extra)] == full
 
 
 def test_walk_reaches_target():

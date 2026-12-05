@@ -34,6 +34,7 @@ from amon.data.textutil import (
     legacy_is_code,
     messages_json,
     redact_webhook_urls,
+    order_key,
     salt_for,
     seeded_order,
     user_bucket,
@@ -409,6 +410,7 @@ def _sample(
     chosen = frame.loc[frame["item_id"].astype(str).isin(rank)].copy()
     chosen["_draw_rank"] = chosen["item_id"].astype(str).map(rank)
     chosen = chosen.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank")
+    chosen["order_key"] = [order_key(item, seed, salt) for item in chosen["item_id"].astype(str)]
     chosen["walked"] = bool(refill)
     if removed_out is not None and removed_ids:
         dropped = frame.loc[frame["item_id"].astype(str).isin(set(removed_ids))].copy()
@@ -422,6 +424,7 @@ def _sample(
             dropped["role"] = removed_role
         if removed_cell:
             dropped["cell"] = removed_cell
+        dropped["order_key"] = [order_key(item, seed, salt) for item in dropped["item_id"].astype(str)]
         removed_out.append(dropped.reset_index(drop=True))
     return chosen.reset_index(drop=True)
 

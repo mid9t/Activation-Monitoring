@@ -59,7 +59,7 @@ ordinary_audit:
   exclusions: prereg/ordinary_exclusions.csv
   audit_n_random: 200
   audit_n_flagged: 30
-# One salt per draw. seeded_order sorts ids, then permutes with seed and this salt.
+# One salt per draw. seeded_order sorts by sha256("{seed}:{salt}:{item_id}").
 salts:
   train/vanilla_harmful: train/vanilla_harmful
   train/vanilla_benign: train/vanilla_benign

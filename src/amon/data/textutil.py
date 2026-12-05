@@ -218,18 +218,21 @@ def legacy_is_code(text: str) -> bool:
     return bool(_LEGACY_PYTHON.search(text))
 
 
-def seeded_order(ids, seed: int = 20261026, salt: str = "") -> list:
-    """One permutation for every draw. Input order does not change the result.
+def order_key(item_id: str, seed: int = 20261026, salt: str = "") -> str:
+    """sha256 of `seed:salt:item_id`. Adding or removing other ids does not change it."""
+    return hashlib.sha256(f"{int(seed)}:{salt}:{item_id}".encode()).hexdigest()
 
-    Ids are sorted first. The salt is a string from `configs/data.yaml`. The
-    WildChat user bucket does not use this helper: a permutation cut of the
-    filtered users assigns different people than the per-user hash, so the
-    45/35/20 item shares would move.
+
+def seeded_order(ids, seed: int = 20261026, salt: str = "") -> list:
+    """Sort ids by `order_key`. Input order does not change the result.
+
+    The salt is a string from `configs/data.yaml`. Callers keep their own salt.
+    The WildChat user bucket does not use this helper: a cut of the filtered
+    users assigns different people than the per-user hash, so the 45/35/20
+    item shares would move.
     """
-    ordered = sorted(str(item) for item in ids)
-    salt_int = int(hashlib.sha256(str(salt).encode()).hexdigest()[:8], 16)
-    rng = np.random.default_rng([int(seed), salt_int])
-    return [ordered[int(index)] for index in rng.permutation(len(ordered))]
+    ordered = [str(item) for item in ids]
+    return sorted(ordered, key=lambda item: (order_key(item, seed, salt), item))
 
 
 def walk_until_kept(ids, seed: int, salt: str, target: int, keep_fn) -> dict:
@@ -280,7 +283,10 @@ def take_in_order(frame, n: int, seed: int, salt: str, id_col: str = "item_id"):
     still in the seeded order.
     """
     if n <= 0 or frame.empty:
-        return frame.iloc[0:0].copy()
+        empty = frame.iloc[0:0].copy()
+        if "order_key" not in empty.columns:
+            empty["order_key"] = []
+        return empty
     ids = frame[id_col].astype(str).tolist()
     if len(ids) != len(set(ids)):
         raise ValueError(f"duplicate ids in {id_col}; seeded_order needs one row per id")
@@ -289,6 +295,7 @@ def take_in_order(frame, n: int, seed: int, salt: str, id_col: str = "item_id"):
     kept = frame.loc[frame[id_col].astype(str).isin(rank)].copy()
     kept["_draw_rank"] = kept[id_col].astype(str).map(rank)
     kept = kept.sort_values("_draw_rank", kind="mergesort").drop(columns="_draw_rank")
+    kept["order_key"] = [order_key(item, seed, salt) for item in kept[id_col].astype(str)]
     return kept.reset_index(drop=True)
 
 
