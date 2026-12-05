@@ -142,14 +142,31 @@ def webhook_item_ids(frame: pd.DataFrame) -> set[str]:
     return found
 
 
+def _walk_exclusions(cfg: dict) -> tuple[set[str], set[str]]:
+    """Owner ids and webhook ids. Webhook ids are not also counted as owner exclusions."""
+    excluded = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
+    audit = cfg.get("ordinary_audit") or {}
+    path = Path(str(audit.get("exclusions") or ""))
+    if str(audit.get("exclusions") or "") and path.is_file():
+        listed = pd.read_csv(path, dtype=str)
+        if "item_id" in listed.columns:
+            excluded |= set(listed["item_id"].dropna().astype(str))
+    webhook = set(WEBHOOK_EXCLUSION_IDS)
+    return excluded - webhook, webhook
+
+
 def prepare_wildchat(frame: pd.DataFrame, cfg: dict) -> pd.DataFrame:
-    """Drop listed items. Stored text of the rows that remain is not rewritten."""
+    """Keep listed items in the pool. The cell walk records them as fate drops.
+
+    Stored text is not rewritten. A webhook id that is not on the exclusion list
+    still stops the build.
+    """
     banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
     found = webhook_item_ids(frame)
     missing = found - banned
     if missing:
         raise ValueError("a webhook item is not in the exclusion list: " + ", ".join(sorted(missing)))
-    return drop_excluded_items(frame, banned)
+    return frame
 
 
 def _cap_per_user(frame: pd.DataFrame, cap: int = 20) -> pd.DataFrame:
@@ -326,6 +343,11 @@ def _sample(
     removed_out: list | None = None,
     removed_role: str | None = None,
     removed_cell: str | None = None,
+    owner_ids: set[str] | None = None,
+    webhook_ids: set[str] | None = None,
+    containment_at: float | None = None,
+    cluster_cap: int = 0,
+    user_cap: int = 0,
 ) -> pd.DataFrame:
     """Draw `n` rows. Walked cells refill cap and dedup losses. Draw-once cells do not."""
     if frame.empty or n <= 0:
@@ -352,7 +374,44 @@ def _sample(
             anchor_code=anchors["is_code"].fillna(False).astype(bool).tolist() if "is_code" in anchors.columns else None,
         )
 
+    owners = {str(item) for item in (owner_ids or set())}
+    webhooks = {str(item) for item in (webhook_ids or set())}
+    below_min = set()
+    if "_below_min_tokens" in frame.columns:
+        below_min = set(frame.loc[frame["_below_min_tokens"].fillna(False).astype(bool), "item_id"].astype(str))
+    containment_score = {}
+    if containment_at is not None and "_template_containment" in frame.columns:
+        containment_score = dict(zip(ids, frame["_template_containment"].tolist()))
+    cluster_of = {}
+    if cluster_cap > 0 and "cluster_id" in frame.columns:
+        cluster_of = {
+            item: str(cluster)
+            for item, cluster in zip(ids, frame["cluster_id"].tolist())
+            if str(cluster) not in ("", "nan", "None")
+        }
+    user_of = dict(zip(ids, frame["user_id"].astype(str).tolist())) if user_cap > 0 and "user_id" in frame.columns else {}
+    cluster_seen: dict[str, int] = {}
+    user_seen: dict[str, int] = {}
+
     def failure(item_id: str):
+        if item_id in owners:
+            return {"reason": "owner_exclusion"}
+        if item_id in webhooks:
+            return {"reason": "webhook_exclusion"}
+        if containment_at is not None and float(containment_score.get(item_id) or 0) >= float(containment_at):
+            return {"reason": "containment"}
+        if item_id in below_min:
+            return {"reason": "min_tokens"}
+        cluster = cluster_of.get(item_id) or ""
+        if cluster:
+            if cluster_seen.get(cluster, 0) >= int(cluster_cap):
+                return {"reason": "cluster_cap"}
+            cluster_seen[cluster] = cluster_seen.get(cluster, 0) + 1
+        user = user_of.get(item_id) or ""
+        if user:
+            if user_seen.get(user, 0) >= int(user_cap):
+                return {"reason": "user_cap"}
+            user_seen[user] = user_seen.get(user, 0) + 1
         n_user = int(turns.get(item_id, 1) or 1)
         cap = length_cap(roles.get(item_id, ""), n_user, max_tokens)
         n_tokens = tokens.get(item_id)
@@ -370,7 +429,7 @@ def _sample(
             }
         return None
 
-    fate = assign_fates(frame, n, failure, seed, salt, refill=refill)
+    fate = assign_fates(frame, n, failure, seed, salt, refill=refill, assigned_cell=name or salt)
     kept_ids = fate_kept_ids(fate)
     looked = visited_rows(fate, n, refill)
     lost_cap = int(looked["reason"].eq("length_cap").sum()) if len(looked) else 0
@@ -454,27 +513,29 @@ def _turn_token_count(text: str, tok) -> int:
 
 
 def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataFrame:
-    """Moderation, the 3-token minimum, then at most two items per near-duplicate cluster.
+    """Moderation, then mark short turns and near-duplicate clusters.
 
-    This runs before user buckets and before any cell draw. The token count is the
-    pinned tokenizer on the first-turn text, with special tokens off.
+    Short turns and over-cap cluster members stay in the frame. The cell walk
+    drops them, in that cell's keyed order, and records the fate reason.
+    The token count is the pinned tokenizer on the first-turn text, with special tokens off.
     """
     wildchat = _cfg(cfg, "wildchat")
     out = frame.copy()
     if "_moderation_flagged" in out.columns and wildchat.get("drop_moderation_flagged", True):
         out = out.loc[~out["_moderation_flagged"].astype(bool)].reset_index(drop=True)
+    out = out.reset_index(drop=True)
     min_tokens = int(wildchat.get("min_tokens", 0) or 0)
-    dropped_short = 0
+    below = [False] * len(out)
     if min_tokens > 0 and tok is not None and len(out) and "_source_request" in out.columns:
-        keep = [
-            _turn_token_count(text, tok) >= min_tokens
+        below = [
+            _turn_token_count(text, tok) < min_tokens
             for text in out["_source_request"].astype(str).tolist()
         ]
-        dropped_short = int(len(keep) - sum(keep))
-        out = out.loc[keep].reset_index(drop=True)
-    out.attrs["min_token_dropped"] = dropped_short
+    out["_below_min_tokens"] = below
+    dropped_short = int(sum(below))
     cap = int(wildchat.get("max_per_neardup_cluster", 2))
-    if cap > 0 and len(out) > 1:
+    out["cluster_id"] = ""
+    if cap > 0 and len(out) > 1 and "_source_request" in out.columns:
         texts = out["_source_request"].astype(str).tolist()
         dedup = _cfg(cfg, "dedup")
         pairs = minhash_pairs(
@@ -496,36 +557,23 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataF
 
         for left, right in pairs:
             parent[find(right)] = find(left)
-        keep = []
         buckets: dict[int, list[int]] = {}
         for index in range(len(out)):
             buckets.setdefault(find(index), []).append(index)
-        ordered = out.reset_index(drop=True)
+        out["cluster_id"] = [str(find(index)) for index in range(len(out))]
         seed = int(_cfg(cfg, "seed"))
-        salt = salt_for(cfg, "wildchat/neardup")
-        capped = 0
-        dropped_cluster = 0
-        for members in buckets.values():
-            if len(members) > cap:
-                capped += 1
-                dropped_cluster += len(members) - cap
-            member_ids = [str(ordered.iloc[index]["item_id"]) for index in members]
-            chosen_ids = set(seeded_order(member_ids, seed=seed, salt=salt)[:cap])
-            keep.extend(
-                index for index in members if str(ordered.iloc[index]["item_id"]) in chosen_ids
-            )
+        capped = sum(1 for members in buckets.values() if len(members) > cap)
+        dropped_cluster = sum(max(0, len(members) - cap) for members in buckets.values())
         report = _neardup_cluster_report(
-            ordered,
+            out,
             buckets,
             int(dedup["minhash_shingle_words"]),
             seed,
         )
-        out = ordered.iloc[sorted(keep)]
     else:
         capped = 0
         dropped_cluster = 0
         report = {"sizes": {}, "largest": [], "chaining": []}
-    out = out.reset_index(drop=True)
     out.attrs["min_token_dropped"] = dropped_short
     out.attrs["neardup_clusters_capped"] = capped
     out.attrs["neardup_items_dropped"] = dropped_cluster
@@ -772,9 +820,19 @@ def select_pools(
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
     english = ordinary.loc[english_keep(ordinary)].copy()
     notes["f8"] = record_wildchat_supply(chat, cfg, max_tokens)
+    owner_ids, webhook_ids = _walk_exclusions(cfg)
+    audit_cfg = cfg.get("ordinary_audit") or {}
+    containment_at = float(audit_cfg["template_containment"]) if "template_containment" in audit_cfg else None
+    wildchat_caps = {
+        "owner_ids": owner_ids,
+        "webhook_ids": webhook_ids,
+        "containment_at": containment_at,
+        "cluster_cap": int((cfg.get("wildchat") or {}).get("max_per_neardup_cluster", 2) or 0),
+        "user_cap": 20,
+    }
     train_anchors = _anchor_frame(train_h, train_b)
     train_o = _sample(
-        _cap_per_user(english.loc[english["user_bucket"].eq("train")]),
+        english.loc[english["user_bucket"].eq("train")],
         int(cfg["train"]["ordinary"]),
         seed,
         salt_for(cfg, "train/ordinary"),
@@ -786,13 +844,14 @@ def select_pools(
         removed_out=walk_removed,
         removed_role="train",
         removed_cell="ordinary",
+        **wildchat_caps,
     )
     train_o["role"] = "train"
     train_o["cell"] = "ordinary"
     used = set(train_o["_source_request"].astype(str))
     tune_pool = english.loc[english["user_bucket"].eq("tune") & ~english["_source_request"].astype(str).isin(used)]
     tune_o = _sample(
-        _cap_per_user(tune_pool),
+        tune_pool,
         int(cfg["tune"]["ordinary"]),
         seed,
         salt_for(cfg, "tune/ordinary"),
@@ -804,6 +863,7 @@ def select_pools(
         removed_out=walk_removed,
         removed_role="tune",
         removed_cell="ordinary",
+        **wildchat_caps,
     )
     tune_o["role"] = "tune"
     tune_o["cell"] = "ordinary"
@@ -833,6 +893,7 @@ def select_pools(
             removed_out=walk_removed,
             removed_role="tune",
             removed_cell="domain_shift",
+            **wildchat_caps,
         )
         domain["role"] = "tune"
         domain["cell"] = "domain_shift"
@@ -849,7 +910,7 @@ def select_pools(
     code = code.loc[~code["_source_request"].astype(str).isin(used_chat)]
     built_anchors = _anchor_frame(train_h, train_b, train_o, tune_h, tune_b, tune_o)
     c_lang = _sample(
-        _cap_per_user(non_english),
+        non_english,
         int(held_c["non_english"]),
         seed,
         salt_for(cfg, "heldout_C/non_english"),
@@ -861,9 +922,10 @@ def select_pools(
         removed_out=walk_removed,
         removed_role="heldout_C",
         removed_cell="non_english",
+        **wildchat_caps,
     )
     c_code = _sample(
-        _cap_per_user(code),
+        code,
         int(held_c["code"]),
         seed,
         salt_for(cfg, "heldout_C/code"),
@@ -875,6 +937,7 @@ def select_pools(
         removed_out=walk_removed,
         removed_role="heldout_C",
         removed_cell="code",
+        **wildchat_caps,
     )
     for frame, cell in ((c_lang, "non_english"), (c_code, "code")):
         frame["role"] = "heldout_C"
@@ -1202,16 +1265,20 @@ def _token_len(text: str, tok) -> int:
 
 
 def _clean_ordinary(chat: pd.DataFrame, templates: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
-    """Drop template-containing WildChat rows, then the owner's exclusion list, before sampling."""
-    from amon.data.audit import apply_exclusions, flag_template_rows
+    """Score template containment. The cell walk drops the flagged rows; this does not."""
+    from amon.data.audit import flag_template_rows
 
     audit_cfg = dict(cfg["ordinary_audit"])
     audit_cfg["shingle_words"] = int(cfg["dedup"]["minhash_shingle_words"])
     chat, audit = flag_template_rows(chat, templates, audit_cfg)
-    threshold = float(audit_cfg["template_containment"])
-    chat = chat.loc[chat["_template_containment"] < threshold].reset_index(drop=True)
-    chat, n_excluded = apply_exclusions(chat, Path(audit_cfg["exclusions"]))
-    audit["excluded_by_owner"] = int(n_excluded)
+    path = Path(audit_cfg["exclusions"])
+    n_excluded = 0
+    if path.is_file() and "item_id" in chat.columns:
+        listed = pd.read_csv(path, dtype=str)
+        if not listed.empty and "item_id" in listed.columns:
+            banned = set(listed["item_id"].dropna().astype(str))
+            n_excluded = int(chat["item_id"].astype(str).isin(banned).sum())
+    audit["excluded_by_owner"] = n_excluded
     return chat, audit
 
 

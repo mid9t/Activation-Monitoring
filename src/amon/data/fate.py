@@ -25,6 +25,25 @@ REASONS = (
 )
 
 
+def keyed_group_drops(order: list[str], group_of: dict[str, str], cap: int) -> set[str]:
+    """Ids past the first `cap` members of their group in `order`.
+
+    `order` is the keyed-hash order. A row with no group is not capped.
+    """
+    if cap <= 0:
+        return set()
+    seen: dict[str, int] = {}
+    drops: set[str] = set()
+    for item in order:
+        group = group_of.get(item) or ""
+        if not group:
+            continue
+        seen[group] = seen.get(group, 0) + 1
+        if seen[group] > int(cap):
+            drops.add(item)
+    return drops
+
+
 def assign_fates(
     frame: pd.DataFrame,
     n_keep: int,
@@ -33,6 +52,7 @@ def assign_fates(
     salt: str,
     refill: bool,
     id_col: str = "item_id",
+    assigned_cell: str = "",
 ) -> pd.DataFrame:
     """Order `frame` by `order_key` and give every id one fate.
 
@@ -77,6 +97,7 @@ def assign_fates(
                 "matched_item_id": failed.get("matched_item_id", "") or "",
                 "detector": failed.get("detector", "") or "",
                 "score": failed.get("score", None),
+                "cell": assigned_cell,
             }
         )
     return pd.DataFrame(rows)
@@ -125,5 +146,6 @@ def _empty() -> pd.DataFrame:
             "matched_item_id",
             "detector",
             "score",
+            "cell",
         ]
     )

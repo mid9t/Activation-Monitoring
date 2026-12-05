@@ -3,7 +3,6 @@
 import pandas as pd
 
 from amon.data.build import dedup_language_rows, filter_wildchat, language_agreement_report
-from amon.data.textutil import seeded_order
 
 
 class _WordTok:
@@ -29,7 +28,9 @@ def test_min_tokens_drops_a_turn_under_three():
         }
     )
     out = filter_wildchat(frame, _cfg(min_tokens=3), tok=_WordTok())
-    assert out["item_id"].tolist() == ["kept"]
+    assert set(out["item_id"]) == {"short", "kept"}
+    assert bool(out.loc[out["item_id"].eq("short"), "_below_min_tokens"].iloc[0]) is True
+    assert bool(out.loc[out["item_id"].eq("kept"), "_below_min_tokens"].iloc[0]) is False
     assert out.attrs["min_token_dropped"] == 1
 
 
@@ -46,9 +47,8 @@ def test_neardup_cap_keeps_two_in_seeded_order():
     cfg = _cfg(max_per_neardup_cluster=2)
     cfg["salts"] = {"wildchat/neardup": "wildchat/neardup"}
     out = filter_wildchat(frame, cfg)
-    expected = seeded_order(ids, seed=20261026, salt="wildchat/neardup")[:2]
-    assert set(out["item_id"].astype(str)) == set(expected)
-    assert len(out) == 2
+    assert set(out["item_id"].astype(str)) == set(ids)
+    assert out["cluster_id"].nunique() == 1
     assert out.attrs["neardup_clusters_capped"] == 1
     assert out.attrs["neardup_items_dropped"] == 1
     report = out.attrs["neardup_cluster_report"]

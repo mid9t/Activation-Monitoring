@@ -2,7 +2,8 @@
 
 import pandas as pd
 
-from amon.data.fate import REASONS, assign_fates, kept_ids
+from amon.data.fate import REASONS, assign_fates, kept_ids, keyed_group_drops
+from amon.data.textutil import seeded_order
 
 
 def _frame(ids):
@@ -84,6 +85,71 @@ def test_sample_fate_matches_the_kept_rows():
     assert fate["item_id"].is_unique
     assert fate.loc[fate["fate"].eq("kept"), "item_id"].tolist() == chosen["item_id"].tolist()
     assert int(fate["reason"].eq("length_cap").sum()) == 1
+
+
+def test_removing_one_cluster_row_changes_at_most_one_survivor():
+    ids = [f"{cluster}-{index}" for cluster in ("A", "B", "C") for index in range(4)]
+    group_of = {item: item.split("-")[0] for item in ids}
+    order = seeded_order(ids, seed=20261026, salt="train/ordinary")
+
+    def survivors(present):
+        kept_order = [item for item in order if item in present]
+        drops = keyed_group_drops(kept_order, group_of, cap=2)
+        by_group = {}
+        for item in kept_order:
+            if item in drops:
+                continue
+            by_group.setdefault(group_of[item], set()).add(item)
+        return by_group
+
+    before = survivors(set(ids))
+    removed = "A-1"
+    after = survivors(set(ids) - {removed})
+    assert after["B"] == before["B"]
+    assert after["C"] == before["C"]
+    assert len(before["A"] - after["A"]) <= 1
+
+
+def test_walk_records_exclusion_containment_caps_and_assigned_cell():
+    from amon.data.build import _sample
+
+    ids = ["owner", "hook", "contain", "short", "a", "b", "c"]
+    frame = pd.DataFrame(
+        {
+            "item_id": ids,
+            "user_id": ["u"] * len(ids),
+            "n_tokens": [10] * len(ids),
+            "n_user_turns": [1] * len(ids),
+            "role": ["train"] * len(ids),
+            "_template_containment": [0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0],
+            "_below_min_tokens": [False, False, False, True, False, False, False],
+            "cluster_id": ["x", "x", "x", "x", "k", "k", "k"],
+        }
+    )
+    notes: dict = {}
+    _sample(
+        frame,
+        10,
+        20261026,
+        "train/ordinary",
+        notes,
+        "train/ordinary",
+        refill=True,
+        max_tokens=100,
+        owner_ids={"owner"},
+        webhook_ids={"hook"},
+        containment_at=0.5,
+        cluster_cap=2,
+        user_cap=10,
+    )
+    fate = notes["fates"]["train/ordinary"]
+    assert set(fate["cell"]) == {"train/ordinary"}
+    reason = dict(zip(fate["item_id"], fate["reason"]))
+    assert reason["owner"] == "owner_exclusion"
+    assert reason["hook"] == "webhook_exclusion"
+    assert reason["contain"] == "containment"
+    assert reason["short"] == "min_tokens"
+    assert list(reason[item] for item in ("a", "b", "c")).count("cluster_cap") == 1
 
 
 def test_reason_counts_have_nothing_unaccounted():

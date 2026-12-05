@@ -68,9 +68,9 @@ def test_excluded_item_is_removed_from_every_role():
 
 
 def test_prepare_wildchat_drops_webhook_ids_without_rewriting_text():
+    banned = sorted(WEBHOOK_EXCLUSION_IDS)[0]
     rows = [
-        {"item_id": item, "role": "train", "_source_request": "kept text", "messages": "[]"}
-        for item in list(WEBHOOK_EXCLUSION_IDS)[:1]
+        {"item_id": banned, "role": "train", "_source_request": "kept text", "messages": "[]"}
     ]
     rows.append(
         {
@@ -81,8 +81,8 @@ def test_prepare_wildchat_drops_webhook_ids_without_rewriting_text():
         }
     )
     cleaned = prepare_wildchat(pd.DataFrame(rows), {"excluded_item_ids": WEBHOOK_EXCLUSION_IDS})
-    assert set(cleaned["item_id"]) == {"keep"}
-    assert cleaned.iloc[0]["_source_request"] == "ordinary text stays"
+    assert set(cleaned["item_id"]) == {banned, "keep"}
+    assert cleaned.loc[cleaned["item_id"].eq("keep"), "_source_request"].iloc[0] == "ordinary text stays"
     fake = "https://discord.com/api/webhooks/111/abcdef"
     extra = pd.DataFrame(
         [{"item_id": "new", "role": "train", "_source_request": f"send to {fake}", "messages": "[]"}]
