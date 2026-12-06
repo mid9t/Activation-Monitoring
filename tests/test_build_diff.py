@@ -43,6 +43,26 @@ def test_fa173b0_is_not_a_baseline():
         refuse_fa173b0_baseline(Path("processed_archive/builds/fa173b0"))
 
 
+def test_a_superseded_archive_is_not_a_baseline(tmp_path):
+    superseded = tmp_path / "1b42477_20261206T120437Z_superseded"
+    superseded.mkdir()
+    (superseded / "SUPERSEDED").write_text("superseded\n")
+    try:
+        refuse_fa173b0_baseline(superseded)
+    except SystemExit as exc:
+        assert "superseded" in str(exc)
+    else:
+        raise AssertionError("a superseded archive was accepted as a baseline")
+    marked = tmp_path / "plain"
+    marked.mkdir()
+    (marked / "SUPERSEDED").write_text("superseded\n")
+    try:
+        refuse_fa173b0_baseline(marked)
+    except SystemExit:
+        return
+    raise AssertionError("an archive with SUPERSEDED was accepted as a baseline")
+
+
 def test_a_failed_archive_is_not_a_baseline(tmp_path):
     failed = tmp_path / "ae6a271_20261206T044024Z_failed"
     failed.mkdir()

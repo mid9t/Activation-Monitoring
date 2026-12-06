@@ -8,10 +8,12 @@ import pandas as pd
 
 
 def refuse_fa173b0_baseline(path: Path) -> None:
-    """Refuse fa173b0 and any archive marked failed."""
+    """Refuse fa173b0, a failed archive, and a superseded archive."""
     path = Path(path)
-    if "fa173b0" in str(path) or path.name.endswith("_failed") or (path / "FAILED").is_file():
-        raise SystemExit("per-cell diffs use a successful keyed-hash rebuild, not fa173b0 or a failed archive")
+    superseded = path.name.endswith("_superseded") or (path / "SUPERSEDED").is_file()
+    failed = path.name.endswith("_failed") or (path / "FAILED").is_file()
+    if "fa173b0" in str(path) or failed or superseded:
+        raise SystemExit("per-cell diffs use a successful keyed-hash rebuild, not fa173b0, a failed archive, or a superseded one")
 
 
 def fate_diff(current: Path, baseline: Path) -> dict:
