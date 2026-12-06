@@ -21,9 +21,12 @@ from amon.io import write_json
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ordinary-cell hand audit.")
     parser.add_argument("--score", action="store_true", help="Score a labeled sheet and write exclusions.")
+    parser.add_argument("--v2", action="store_true", help="Draw 200 kept ordinary rows from the fate tables.")
     args = parser.parse_args(argv)
     if args.score:
         return _score()
+    if args.v2:
+        return _draw_v2()
     return _draw()
 
 
@@ -52,6 +55,39 @@ def _draw() -> int:
     digest = hashlib.sha256(key_path.read_bytes()).hexdigest()
     print(digest)
     print(f"sheet {sheet_path} rows {len(sheet)}", file=sys.stderr)
+    return 0
+
+
+def _draw_v2() -> int:
+    """Blank sheet from the kept rows of train/ordinary and tune/ordinary. Does not touch the v1 sheet."""
+    from amon.data.audit import draw_ordinary_v2
+
+    cfg = load_config("data.yaml")
+    root = require_paths().data_root / "processed"
+    frames = []
+    for cell in ("train/ordinary", "tune/ordinary"):
+        path = root / "pools" / f"{cell}_fate.parquet"
+        if not path.is_file():
+            raise SystemExit(f"missing fate table {path}")
+        frames.append(pd.read_parquet(path))
+    items = pd.read_parquet(root / "items.parquet")
+    sheet, key = draw_ordinary_v2(
+        pd.concat(frames, ignore_index=True),
+        items,
+        int(cfg["ordinary_audit"].get("audit_v2_n", 200)),
+        int(cfg["seed"]),
+    )
+    folder = repo_root() / "prereg" / "audit"
+    folder.mkdir(parents=True, exist_ok=True)
+    sheet_path = folder / "ordinary_audit_v2_sheet.csv"
+    key_path = folder / "ordinary_audit_v2_key.csv"
+    sheet.to_csv(sheet_path, index=False)
+    key.to_csv(key_path, index=False)
+    digest = hashlib.sha256(key_path.read_bytes()).hexdigest()
+    sheet_digest = hashlib.sha256(sheet_path.read_bytes()).hexdigest()
+    print(f"sheet {sheet_digest}")
+    print(f"key {digest}")
+    print(f"rows {len(sheet)}", file=sys.stderr)
     return 0
 
 

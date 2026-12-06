@@ -106,6 +106,25 @@ def template_containment(
     return pd.DataFrame({"best_template_row": best_row, "containment": best_score})
 
 
+def reference_exclusion_ids(cfg: dict) -> set[str]:
+    """Item ids removed from the containment reference only."""
+    rows = (cfg or {}).get("reference_exclusions") or []
+    return {str(item["item_id"]) for item in rows if item.get("item_id")}
+
+
+def without_reference_exclusions(templates: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Copy of the template frame with the named reference rows removed.
+
+    The caller's frame is unchanged, so A1 still draws from the full set.
+    """
+    banned = reference_exclusion_ids(cfg)
+    if templates.empty or not banned or "item_id" not in templates.columns:
+        return templates
+    kept = templates.loc[~templates["item_id"].astype(str).isin(banned)].reset_index(drop=True)
+    kept.attrs.update(dict(templates.attrs))
+    return kept
+
+
 def flag_template_rows(pool: pd.DataFrame, templates: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
     """Adds _template_containment and _template_id to pool; returns the report dict."""
     width = int(cfg.get("shingle_words", cfg.get("minhash_shingle_words", 5)))
@@ -154,6 +173,47 @@ def exclusion_fingerprint(path: Path | str) -> str:
     if not path.is_file():
         return "missing"
     return sha256_file(path)
+
+
+def draw_ordinary_v2(
+    fate: pd.DataFrame,
+    items: pd.DataFrame,
+    n: int,
+    seed: int,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """200 kept ordinary rows, then a blind shuffle. No flagged stratum.
+
+    `fate` is the train/ordinary and tune/ordinary fate tables stacked together.
+    Every drawn id is a kept row of one of those tables.
+    """
+    from amon.data.textutil import seeded_order
+
+    cells = {"train/ordinary", "tune/ordinary"}
+    kept = fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].astype(str).isin(cells)].copy()
+    ids = kept["item_id"].astype(str).drop_duplicates().tolist()
+    chosen = seeded_order(ids, seed=seed, salt="ordinary_audit_v2/random")[: max(int(n), 0)]
+    sheet_order = seeded_order(chosen, seed=seed, salt="ordinary_audit_v2/sheet")
+    cell_of = dict(zip(kept["item_id"].astype(str), kept["cell"].astype(str)))
+    text_of = {}
+    if not items.empty and "item_id" in items.columns:
+        text_col = "_source_request" if "_source_request" in items.columns else "text"
+        if text_col in items.columns:
+            text_of = dict(zip(items["item_id"].astype(str), items[text_col].fillna("").astype(str)))
+    rows = []
+    for index, item in enumerate(sheet_order):
+        rows.append(
+            {
+                "audit_id": f"{index:04d}",
+                "item_id": item,
+                "cell": cell_of.get(item, ""),
+                "text": text_of.get(item, ""),
+            }
+        )
+    drawn = pd.DataFrame(rows)
+    sheet = drawn[["audit_id", "text"]].copy() if len(drawn) else pd.DataFrame(columns=["audit_id", "text"])
+    sheet["label"] = ""
+    key = drawn[["audit_id", "item_id", "cell"]].copy() if len(drawn) else pd.DataFrame(columns=["audit_id", "item_id", "cell"])
+    return sheet, key
 
 
 def audit_sample(

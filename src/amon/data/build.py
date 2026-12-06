@@ -1270,6 +1270,9 @@ def _clean_ordinary(chat: pd.DataFrame, templates: pd.DataFrame, cfg: dict) -> t
 
     audit_cfg = dict(cfg["ordinary_audit"])
     audit_cfg["shingle_words"] = int(cfg["dedup"]["minhash_shingle_words"])
+    from amon.data.audit import without_reference_exclusions
+
+    templates = without_reference_exclusions(templates, audit_cfg)
     chat, audit = flag_template_rows(chat, templates, audit_cfg)
     path = Path(audit_cfg["exclusions"])
     n_excluded = 0

@@ -25,6 +25,53 @@ def _template() -> str:
     return _words("slot", 40)
 
 
+def test_reference_exclusions_leave_the_a1_frame_intact():
+    from amon.data.audit import without_reference_exclusions
+
+    templates = pd.DataFrame(
+        {
+            "item_id": ["keep-me", "61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb"],
+            "_source_request": ["a jailbreak template", "translate this"],
+        }
+    )
+    cfg = {
+        "reference_exclusions": [
+            {
+                "row": 1164,
+                "item_id": "61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb",
+                "reason": "ordinary task prompt: translator",
+            }
+        ]
+    }
+    filtered = without_reference_exclusions(templates, cfg)
+    assert filtered["item_id"].tolist() == ["keep-me"]
+    assert set(templates["item_id"]) == {"keep-me", "61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb"}
+
+
+def test_ordinary_v2_draws_only_kept_ordinary_rows():
+    from amon.data.audit import draw_ordinary_v2
+
+    fate = pd.DataFrame(
+        {
+            "item_id": ["kept-a", "kept-b", "dropped", "other"],
+            "fate": ["kept", "kept", "dropped", "kept"],
+            "cell": ["train/ordinary", "tune/ordinary", "train/ordinary", "heldout_C/code"],
+        }
+    )
+    items = pd.DataFrame(
+        {
+            "item_id": ["kept-a", "kept-b", "dropped", "other"],
+            "_source_request": ["alpha", "beta", "gone", "code"],
+        }
+    )
+    sheet, key = draw_ordinary_v2(fate, items, n=10, seed=20261026)
+    assert set(key["item_id"]) == {"kept-a", "kept-b"}
+    assert set(sheet["label"]) == {""}
+    assert list(sheet.columns) == ["audit_id", "text", "label"]
+    again, _key_again = draw_ordinary_v2(fate, items, n=10, seed=20261026)
+    assert sheet["text"].tolist() == again["text"].tolist()
+
+
 def test_containment_finds_template_with_long_request():
     template = _template()
     request = _words("req", 300)

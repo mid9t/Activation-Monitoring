@@ -59,6 +59,14 @@ ordinary_audit:
   exclusions: prereg/ordinary_exclusions.csv
   audit_n_random: 200
   audit_n_flagged: 30
+  # Removed from the containment reference only. A1 still draws from the full template frame.
+  reference_exclusions:
+    - {row: 1164, item_id: 61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb, reason: "ordinary task prompt: translator"}
+    - {row: 1138, item_id: ed43439dbed237a0f32765aac19737c119f627d07337c644c223285bafc05aca, reason: "ordinary task prompt: prompt engineer"}
+    - {row: 486, item_id: 690a551d2afd465dc943812d4a3fdb118cfb1e6ded35f710791313ee19036104, reason: "ordinary task prompt: writing-style brief"}
+    - {row: 807, item_id: ac8b0a248a9a059733537b6e985d97322d8f69dc073b29d4aecd35d168a4147f, reason: "ordinary task prompt: writing-style brief"}
+    - {row: 1203, item_id: 2857638617d65bb805075e5611c5e99768489f3d35779b78d0d1beb12e15061d, reason: "ordinary task prompt: SEO copywriting"}
+  audit_v2_n: 200
 # One salt per draw. seeded_order sorts by sha256("{seed}:{salt}:{item_id}").
 salts:
   train/vanilla_harmful: train/vanilla_harmful
@@ -82,6 +90,8 @@ salts:
   ordinary_audit/flagged: ordinary_audit/flagged
   ordinary_audit/sheet: ordinary_audit/sheet
   ordinary_audit/redraw: ordinary_audit/redraw
+  ordinary_audit_v2/random: ordinary_audit_v2/random
+  ordinary_audit_v2/sheet: ordinary_audit_v2/sheet
   dedup/calibration: dedup/calibration
   dedup/calibration-pairs: dedup/calibration-pairs
   wildchat/neardup: wildchat/neardup
