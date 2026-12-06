@@ -13,6 +13,7 @@ from amon.data.textutil import order_key, seeded_order
 REASONS = (
     "owner_exclusion",
     "webhook_exclusion",
+    "secret",
     "containment",
     "language",
     "code_rule",

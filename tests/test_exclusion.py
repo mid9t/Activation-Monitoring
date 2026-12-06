@@ -4,11 +4,14 @@ import json
 
 import pandas as pd
 
+from pathlib import Path
+
 from amon.data.build import (
     C_CODE_EXCLUSION_ID,
     WEBHOOK_EXCLUSION_IDS,
     drop_excluded_items,
     load_c_code_exclusion_ids,
+    load_secret_exclusion_ids,
     prepare_wildchat,
     select_pools,
 )
@@ -111,6 +114,15 @@ def test_exclusion_file_must_list_the_documented_item(tmp_path):
     assert load_c_code_exclusion_ids(path) == set(WEBHOOK_EXCLUSION_IDS)
     assert C_CODE_EXCLUSION_ID in WEBHOOK_EXCLUSION_IDS
     assert len(WEBHOOK_EXCLUSION_IDS) == 9
+
+
+def test_secret_exclusion_file_is_ten_ids():
+    path = Path("data/exclusions/secret_item_ids.txt")
+    text = path.read_text()
+    assert "http" not in text
+    ids = load_secret_exclusion_ids(path)
+    assert len(ids) == 10
+    assert all(len(item) == 64 for item in ids)
 
 
 def test_select_pools_drops_the_excluded_wildchat_item():

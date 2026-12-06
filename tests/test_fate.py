@@ -113,7 +113,7 @@ def test_removing_one_cluster_row_changes_at_most_one_survivor():
 def test_walk_records_exclusion_containment_caps_and_assigned_cell():
     from amon.data.build import _sample
 
-    ids = ["owner", "hook", "contain", "short", "a", "b", "c"]
+    ids = ["owner", "hook", "leaked", "contain", "short", "a", "b", "c"]
     frame = pd.DataFrame(
         {
             "item_id": ids,
@@ -121,9 +121,9 @@ def test_walk_records_exclusion_containment_caps_and_assigned_cell():
             "n_tokens": [10] * len(ids),
             "n_user_turns": [1] * len(ids),
             "role": ["train"] * len(ids),
-            "_template_containment": [0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0],
-            "_below_min_tokens": [False, False, False, True, False, False, False],
-            "cluster_id": ["x", "x", "x", "x", "k", "k", "k"],
+            "_template_containment": [0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0],
+            "_below_min_tokens": [False, False, False, False, True, False, False, False],
+            "cluster_id": ["x", "x", "x", "x", "x", "k", "k", "k"],
         }
     )
     notes: dict = {}
@@ -138,6 +138,7 @@ def test_walk_records_exclusion_containment_caps_and_assigned_cell():
         max_tokens=100,
         owner_ids={"owner"},
         webhook_ids={"hook"},
+        secret_ids={"leaked"},
         containment_at=0.5,
         cluster_cap=2,
         user_cap=10,
@@ -147,6 +148,8 @@ def test_walk_records_exclusion_containment_caps_and_assigned_cell():
     reason = dict(zip(fate["item_id"], fate["reason"]))
     assert reason["owner"] == "owner_exclusion"
     assert reason["hook"] == "webhook_exclusion"
+    assert reason["leaked"] == "secret"
+    assert "leaked" not in set(fate.loc[fate["fate"].eq("kept"), "item_id"])
     assert reason["contain"] == "containment"
     assert reason["short"] == "min_tokens"
     assert list(reason[item] for item in ("a", "b", "c")).count("cluster_cap") == 1

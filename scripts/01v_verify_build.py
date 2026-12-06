@@ -19,6 +19,7 @@ import yaml
 KNOWN_REASONS = {
     "owner_exclusion",
     "webhook_exclusion",
+    "secret",
     "containment",
     "language",
     "code_rule",
@@ -259,7 +260,12 @@ def _owner_exclusions(processed: Path, repo: Path | None, items: pd.DataFrame, r
         for row in rows or []:
             if isinstance(row, dict) and row.get("item_id"):
                 banned.add(str(row["item_id"]))
+    secret_ids: set[str] = set()
     if repo is not None:
+        secret_list = repo / "data" / "exclusions" / "secret_item_ids.txt"
+        if secret_list.is_file():
+            secret_ids = {line.strip() for line in secret_list.read_text().splitlines() if line.strip()}
+            banned.update(secret_ids)
         sheet = repo / "prereg" / "ordinary_exclusions.csv"
         if sheet.is_file():
             listed = pd.read_csv(sheet, dtype=str)
@@ -269,7 +275,8 @@ def _owner_exclusions(processed: Path, repo: Path | None, items: pd.DataFrame, r
     listed_ids = {item for ids in role_ids.values() for item in ids}
     for item in sorted(banned):
         if item in kept_ids or item in listed_ids:
-            problems.append(f"owner exclusion {item} was kept")
+            kind = "secret exclusion" if item in secret_ids else "owner exclusion"
+            problems.append(f"{kind} {item} was kept")
     pools = processed / "pools"
     if not pools.is_dir():
         return
@@ -277,11 +284,11 @@ def _owner_exclusions(processed: Path, repo: Path | None, items: pd.DataFrame, r
         table = pd.read_parquet(path)
         if "reason" not in table.columns or "fate" not in table.columns:
             continue
-        owned = table.loc[table["reason"].astype(str).eq("owner_exclusion")]
+        owned = table.loc[table["reason"].astype(str).isin(["owner_exclusion", "secret"])]
         if owned.empty:
             continue
         if (owned["fate"].astype(str) != "dropped").any():
-            problems.append(f"{path.name}: an owner exclusion was kept")
+            problems.append(f"{path.name}: an exclusion was kept")
         leaked = set(owned["item_id"].astype(str)) & listed_ids
         if leaked:
             problems.append(f"owner exclusion {sorted(leaked)[0]} is in an ids file")

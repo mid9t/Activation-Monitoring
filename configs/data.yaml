@@ -53,6 +53,8 @@ wildjailbreak_rows:
   adversarial_harmful: 82728
   adversarial_benign: 78731
   card_gap: {adversarial_benign: {snapshot: 78731, card: 78706}}
+# Item ids whose text matched a secret pattern. Ids only. Fate reason: secret.
+secret_exclusions: data/exclusions/secret_item_ids.txt
 ordinary_audit:
   template_containment: 0.5
   min_template_shingles: 20

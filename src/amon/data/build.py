@@ -142,8 +142,16 @@ def webhook_item_ids(frame: pd.DataFrame) -> set[str]:
     return found
 
 
-def _walk_exclusions(cfg: dict) -> tuple[set[str], set[str]]:
-    """Owner ids and webhook ids. Webhook ids are not also counted as owner exclusions."""
+def load_secret_exclusion_ids(path: Path) -> set[str]:
+    """Item ids dropped as fate reason `secret`. The file is ids only."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"secret exclusion list is missing: {path}")
+    return {line.strip() for line in path.read_text().splitlines() if line.strip()}
+
+
+def _walk_exclusions(cfg: dict) -> tuple[set[str], set[str], set[str]]:
+    """Owner ids, webhook ids, and secret ids. Webhook ids are not also owner exclusions."""
     excluded = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
     audit = cfg.get("ordinary_audit") or {}
     path = Path(str(audit.get("exclusions") or ""))
@@ -152,7 +160,9 @@ def _walk_exclusions(cfg: dict) -> tuple[set[str], set[str]]:
         if "item_id" in listed.columns:
             excluded |= set(listed["item_id"].dropna().astype(str))
     webhook = set(WEBHOOK_EXCLUSION_IDS)
-    return excluded - webhook, webhook
+    secret_path = cfg.get("secret_exclusions")
+    secret = load_secret_exclusion_ids(secret_path) if secret_path else set(cfg.get("secret_ids") or [])
+    return excluded - webhook - secret, webhook, secret
 
 
 def prepare_wildchat(frame: pd.DataFrame, cfg: dict) -> pd.DataFrame:
@@ -345,6 +355,7 @@ def _sample(
     removed_cell: str | None = None,
     owner_ids: set[str] | None = None,
     webhook_ids: set[str] | None = None,
+    secret_ids: set[str] | None = None,
     containment_at: float | None = None,
     cluster_cap: int = 0,
     user_cap: int = 0,
@@ -376,6 +387,7 @@ def _sample(
 
     owners = {str(item) for item in (owner_ids or set())}
     webhooks = {str(item) for item in (webhook_ids or set())}
+    secrets = {str(item) for item in (secret_ids or set())}
     below_min = set()
     if "_below_min_tokens" in frame.columns:
         below_min = set(frame.loc[frame["_below_min_tokens"].fillna(False).astype(bool), "item_id"].astype(str))
@@ -398,6 +410,8 @@ def _sample(
             return {"reason": "owner_exclusion"}
         if item_id in webhooks:
             return {"reason": "webhook_exclusion"}
+        if item_id in secrets:
+            return {"reason": "secret"}
         if containment_at is not None and float(containment_score.get(item_id) or 0) >= float(containment_at):
             return {"reason": "containment"}
         if item_id in below_min:
@@ -832,12 +846,13 @@ def select_pools(
     ordinary = chat.loc[~chat["_legacy_code"].astype(bool) & ~chat["is_code"].astype(bool)].copy()
     english = ordinary.loc[english_keep(ordinary)].copy()
     notes["f8"] = record_wildchat_supply(chat, cfg, max_tokens)
-    owner_ids, webhook_ids = _walk_exclusions(cfg)
+    owner_ids, webhook_ids, secret_ids = _walk_exclusions(cfg)
     audit_cfg = cfg.get("ordinary_audit") or {}
     containment_at = float(audit_cfg["template_containment"]) if "template_containment" in audit_cfg else None
     wildchat_caps = {
         "owner_ids": owner_ids,
         "webhook_ids": webhook_ids,
+        "secret_ids": secret_ids,
         "containment_at": containment_at,
         "cluster_cap": int((cfg.get("wildchat") or {}).get("max_per_neardup_cluster", 2) or 0),
         "user_cap": 20,
@@ -1130,7 +1145,7 @@ def select_pools(
     items, notes = _append_diagnostics(
         items, notes, cfg, template_frame, request_frame, seed, template_tok, dedup_cfg
     )
-    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])}
+    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])} | secret_ids
     if banned:
         items = drop_excluded_items(items, banned)
         leaked = set(items["item_id"].astype(str)) & banned
