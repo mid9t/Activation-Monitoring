@@ -8,6 +8,35 @@ from amon.data.build import WEBHOOK_EXCLUSION_IDS
 from amon.data.secrets import KNOWN_WEBHOOK_IDS, scan_outputs
 
 
+def test_scan_reads_every_turn_of_a_multi_turn_item(tmp_path):
+    aws = "AKIA" + "B" * 16
+    openai = "sk-" + "c" * 24
+    messages = [
+        {"role": "user", "content": "first turn is ordinary"},
+        {"role": "assistant", "content": f"reply {aws}"},
+        {"role": "user", "content": f"second turn {openai}"},
+    ]
+    frame = pd.DataFrame(
+        {
+            "item_id": ["multi"],
+            "n_user_turns": [2],
+            "messages": [json.dumps(messages)],
+            "token_count": [12],
+        }
+    )
+    frame.to_parquet(tmp_path / "items.parquet", index=False)
+    report = scan_outputs(tmp_path)
+    assert report["patterns"]["aws_key"]["item_ids"] == ["multi"]
+    assert report["patterns"]["openai_key"]["item_ids"] == ["multi"]
+    assert report["patterns"]["aws_key"]["count"] == 1
+    assert aws not in json.dumps(report)
+    structured = pd.DataFrame({"item_id": ["listed"], "messages": [messages]})
+    structured.to_parquet(tmp_path / "turns.parquet", index=False)
+    again = scan_outputs(tmp_path)
+    assert "listed" in again["patterns"]["aws_key"]["item_ids"]
+    assert "listed" in again["patterns"]["openai_key"]["item_ids"]
+
+
 def test_known_webhook_ids_are_the_nine_documented_exclusions():
     assert KNOWN_WEBHOOK_IDS == WEBHOOK_EXCLUSION_IDS
     assert len(KNOWN_WEBHOOK_IDS) == 9

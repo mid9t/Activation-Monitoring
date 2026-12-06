@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -59,12 +60,12 @@ def scan_outputs(root: Path, known_ids: frozenset[str] | set[str] | None = None)
                 _scan_frame(pd.read_parquet(path), counts, ids)
             elif path.suffix.lower() in _TEXT_SUFFIXES:
                 _scan_text_file(path, counts, ids)
-    unexpected = sorted(
+    unexpected = sorted({
         item
         for name, found in ids.items()
         for item in found
         if not (name in _WEBHOOK_PATTERNS and item in known)
-    )
+    })
     patterns = {}
     for name in counts:
         patterns[name] = {"count": int(counts[name]), "item_ids": sorted(ids[name])}
@@ -91,9 +92,45 @@ def _scan_frame(frame: pd.DataFrame, counts: dict, ids: dict) -> None:
         if not (series.dtype == object or pd.api.types.is_string_dtype(series)):
             continue
         for item, value in zip(item_ids, series.tolist()):
-            if value is None or (isinstance(value, float) and pd.isna(value)):
+            for text in _iter_text(value):
+                _scan_text(text, str(item), counts, ids)
+
+
+def _iter_text(value):
+    """Text fields, including every turn of a stored message list.
+
+    A JSON string of messages is scanned as its turn contents, not only as one
+    blob. Other strings are scanned as themselves.
+    """
+    if value is None or isinstance(value, (bool, int, float)):
+        if isinstance(value, float) and value == value:
+            return
+        return
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        parsed = None
+        if stripped[:1] in "[{":
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                parsed = None
+        if isinstance(parsed, (dict, list)):
+            yield from _iter_text(parsed)
+        else:
+            yield value
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "role":
                 continue
-            _scan_text(str(value), str(item), counts, ids)
+            yield from _iter_text(item)
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_text(item)
+        return
+    if hasattr(value, "tolist"):
+        yield from _iter_text(value.tolist())
 
 
 def _scan_text(text: str, item: str, counts: dict, ids: dict) -> None:
