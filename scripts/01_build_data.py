@@ -32,10 +32,19 @@ SOURCES = (
 
 
 def main(argv: list[str] | None = None) -> int:
-    argparse.ArgumentParser(description="Build processed items and splits.").parse_args(argv)
+    parser = argparse.ArgumentParser(description="Build processed items and splits.")
+    parser.add_argument(
+        "--replay-dedup",
+        type=Path,
+        default=None,
+        help="Apply saved dedup decisions instead of recomputing MinHash and embeddings.",
+    )
+    args = parser.parse_args(argv)
     require_clean_tree()
     paths = require_paths()
     data_cfg = load_config("data.yaml")
+    if args.replay_dedup is not None:
+        data_cfg["replay_dedup"] = str(args.replay_dedup)
     models = load_config("models.yaml")
     root = paths.data_root
     data_cfg["excluded_item_ids"] = sorted(
@@ -212,6 +221,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
     if selected is not None:
         items, notes = selected
         print(f"resume selected items: {len(items)}", flush=True)
+        _persist_dedup_decisions(root, notes)
         return items, notes
 
     def embed_fn(texts):
@@ -253,9 +263,22 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         embed_fn_multilingual=embed_fn_multilingual,
     )
     write_fate_tables(notes.pop("fates", {}), root / "processed" / "pools")
+    _persist_dedup_decisions(root, notes)
     resume.save_selected(items, notes, selected_fp)
     print(f"saved selected items: {len(items)}", flush=True)
     return items, notes
+
+
+def _persist_dedup_decisions(root, notes: dict) -> None:
+    import pandas as pd
+
+    from amon.data.dedup import write_dedup_outputs
+
+    frame = notes.get("dedup_decisions")
+    if not isinstance(frame, pd.DataFrame):
+        return
+    table, borderline = write_dedup_outputs(Path(root) / "processed", frame)
+    print(f"dedup decisions: {table} borderline {borderline}", flush=True)
 
 
 def _with_targets(rows: list[dict], cfg: dict) -> list[dict]:

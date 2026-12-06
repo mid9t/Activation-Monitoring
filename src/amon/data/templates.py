@@ -54,6 +54,7 @@ def select_templates(
     max_tokens: int | None = None,
     tok=None,
     reference_texts: list[str] | None = None,
+    reference_ids: list[str] | None = None,
     dedup_cfg: dict | None = None,
 ) -> pd.DataFrame:
     """Decode HTML entities once, then deduplicate, drop long templates and near-duplicates, then take `n`.
@@ -79,7 +80,7 @@ def select_templates(
     short = frame.loc[~frame["template_id"].astype(str).isin(long)]
     near: set[str] = set()
     if reference_texts and dedup_cfg and not short.empty:
-        survived = _drop_near_train(short, reference_texts, dedup_cfg)
+        survived = _drop_near_train(short, reference_texts, dedup_cfg, reference_ids)
         near = set(short["template_id"].astype(str)) - set(survived["template_id"].astype(str))
 
     def failure(item_id: str):
@@ -100,21 +101,42 @@ def select_templates(
     return kept
 
 
-def _drop_near_train(frame: pd.DataFrame, reference_texts: list[str], dedup_cfg: dict) -> pd.DataFrame:
+def _drop_near_train(
+    frame: pd.DataFrame,
+    reference_texts: list[str],
+    dedup_cfg: dict,
+    reference_ids: list[str] | None = None,
+) -> pd.DataFrame:
     """Drop a template whose text is a near-duplicate of a train or tune text."""
-    from amon.data.dedup import minhash_pairs
+    from amon.data.dedup import index_pairs_from_decisions, minhash_pairs
 
     texts = frame["text"].astype(str).tolist()
-    refs = [str(text) for text in reference_texts if str(text).strip()]
+    template_ids = frame["template_id"].astype(str).tolist()
+    refs = []
+    ref_ids = []
+    supplied = reference_ids or []
+    for index, text in enumerate(reference_texts):
+        text = str(text)
+        if not text.strip():
+            continue
+        refs.append(text)
+        ref_ids.append(str(supplied[index]) if index < len(supplied) else f"ref-{index}")
     if not refs:
         return frame
-    pairs = minhash_pairs(
-        texts + refs,
-        num_perm=int(dedup_cfg["minhash_perm"]),
-        threshold=float(dedup_cfg["jaccard"]),
-        width=int(dedup_cfg["minhash_shingle_words"]),
-        seed=int(dedup_cfg.get("seed", 1)),
-    )
+    all_ids = template_ids + ref_ids
+    replay = dedup_cfg.get("replay_decisions")
+    if replay is not None:
+        pairs = index_pairs_from_decisions(all_ids, replay, "minhash")
+    else:
+        pairs = minhash_pairs(
+            texts + refs,
+            num_perm=int(dedup_cfg["minhash_perm"]),
+            threshold=float(dedup_cfg["jaccard"]),
+            width=int(dedup_cfg["minhash_shingle_words"]),
+            seed=int(dedup_cfg.get("seed", 1)),
+            ids=all_ids,
+            log=dedup_cfg.get("dedup_log"),
+        )
     n_templates = len(texts)
     drop = set()
     for left, right in pairs:

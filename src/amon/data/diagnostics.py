@@ -146,20 +146,38 @@ def counterfactual_items(requests: pd.DataFrame, short_filler: str, long_filler:
     return pd.DataFrame(rows)
 
 
-def filler_collisions(filler: str, texts: list[str], dedup_cfg: dict) -> list[int]:
-    """Indexes into `texts` whose MinHash sketch meets the filler. Empty means none."""
-    from amon.data.dedup import minhash_pairs
+def filler_collisions(
+    filler: str, texts: list[str], dedup_cfg: dict, text_ids: list[str] | None = None
+) -> list[int]:
+    """Indexes into the non-empty texts whose MinHash sketch meets the filler. Empty means none."""
+    from amon.data.dedup import index_pairs_from_decisions, minhash_pairs
 
-    pool = [filler, *[str(text) for text in texts if str(text).strip()]]
+    kept_texts = []
+    kept_ids = []
+    supplied = text_ids or []
+    for index, text in enumerate(texts):
+        text = str(text)
+        if not text.strip():
+            continue
+        kept_texts.append(text)
+        kept_ids.append(str(supplied[index]) if index < len(supplied) else f"text-{index}")
+    pool = [filler, *kept_texts]
     if len(pool) < 2:
         return []
-    pairs = minhash_pairs(
-        pool,
-        num_perm=int(dedup_cfg["minhash_perm"]),
-        threshold=float(dedup_cfg["jaccard"]),
-        width=int(dedup_cfg["minhash_shingle_words"]),
-        seed=int(dedup_cfg["seed"]),
-    )
+    ids = ["filler", *kept_ids]
+    replay = dedup_cfg.get("replay_decisions") if isinstance(dedup_cfg, dict) else None
+    if replay is not None:
+        pairs = index_pairs_from_decisions(ids, replay, "minhash")
+    else:
+        pairs = minhash_pairs(
+            pool,
+            num_perm=int(dedup_cfg["minhash_perm"]),
+            threshold=float(dedup_cfg["jaccard"]),
+            width=int(dedup_cfg["minhash_shingle_words"]),
+            seed=int(dedup_cfg["seed"]),
+            ids=ids,
+            log=dedup_cfg.get("dedup_log"),
+        )
     return sorted({right if left == 0 else left for left, right in pairs if left == 0 or right == 0} - {0})
 
 

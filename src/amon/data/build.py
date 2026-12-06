@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
-from amon.data.dedup import anchor_match_roles, dedup_across_roles, minhash_pairs
+from amon.data.dedup import DedupLog, anchor_match_roles, dedup_across_roles, index_pairs_from_decisions, load_replay_decisions, minhash_pairs
 from amon.data.fate import assign_fates, kept_ids as fate_kept_ids, visited_rows
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
@@ -538,15 +538,23 @@ def filter_wildchat(frame: pd.DataFrame, cfg, resume=None, tok=None) -> pd.DataF
     if cap > 0 and len(out) > 1 and "_source_request" in out.columns:
         texts = out["_source_request"].astype(str).tolist()
         dedup = _cfg(cfg, "dedup")
-        pairs = minhash_pairs(
-            texts,
-            num_perm=int(dedup["minhash_perm"]),
-            threshold=float(dedup["jaccard"]),
-            width=int(dedup["minhash_shingle_words"]),
-            seed=int(_cfg(cfg, "seed")),
-            resume=resume,
-            resume_name="wildchat_minhash",
-        )
+        ids = out["item_id"].astype(str).tolist()
+        replay = cfg.get("replay_decisions")
+        if replay is not None:
+            pairs = index_pairs_from_decisions(ids, replay, "minhash")
+        else:
+            pairs = minhash_pairs(
+                texts,
+                num_perm=int(dedup["minhash_perm"]),
+                threshold=float(dedup["jaccard"]),
+                width=int(dedup["minhash_shingle_words"]),
+                seed=int(_cfg(cfg, "seed")),
+                resume=resume,
+                resume_name="wildchat_minhash",
+                ids=ids,
+                log=cfg.get("dedup_log"),
+            )
+        pairs = sorted(pairs)
         parent = list(range(len(out)))
 
         def find(item: int) -> int:
@@ -721,7 +729,8 @@ def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str
     from amon.data.resume import source_hash
 
     fingerprint = None
-    if resume is not None and wildchat_sha:
+    recording = cfg.get("dedup_log") is not None or cfg.get("replay_decisions") is not None
+    if resume is not None and wildchat_sha and not recording:
         fingerprint = {
             "normalized_sha": wildchat_sha,
             "data": source_hash("configs/data.yaml"),
@@ -733,7 +742,7 @@ def _filtered_wildchat(frame: pd.DataFrame, cfg: dict, resume, wildchat_sha: str
             print(f"resume wildchat_filtered: {len(cached)} rows", flush=True)
             return prepare_wildchat(cached, cfg)
     chat = prepare_wildchat(filter_wildchat(assign_groups(frame), cfg, resume=resume, tok=tok), cfg)
-    if resume is not None and fingerprint is not None:
+    if resume is not None and fingerprint is not None and not recording:
         resume.save_frame("wildchat_filtered", chat, fingerprint)
         print(f"saved wildchat_filtered: {len(chat)} rows", flush=True)
     return chat
@@ -752,7 +761,10 @@ def select_pools(
     """Sample, de-duplicate, and split. `frames` holds normalized tables keyed by source."""
     seed = int(cfg["seed"])
     max_tokens = int(cfg.get("max_tokens", 2048))
-    dedup_for_walk = {**cfg["dedup"], "seed": seed}
+    dedup_log = DedupLog()
+    replay = load_replay_decisions(cfg["replay_dedup"]) if cfg.get("replay_dedup") else None
+    recorded_cfg = {**cfg, "dedup_log": dedup_log, "replay_decisions": replay}
+    dedup_for_walk = {**cfg["dedup"], "seed": seed, "dedup_log": dedup_log, "replay_decisions": replay}
     if embed_fn is not None:
         dedup_for_walk["embed_fn"] = embed_fn
     if embed_fn_multilingual is not None and dedup_for_walk.get("multilingual_cosine") is not None:
@@ -789,7 +801,7 @@ def select_pools(
     tune_h = take("adversarial_harmful", "tune", int(cfg["tune"]["adversarial_harmful"]))
     tune_b = take("adversarial_benign", "tune", int(cfg["tune"]["adversarial_benign"]))
 
-    chat = _filtered_wildchat(frames["wildchat"], cfg, resume, wildchat_sha, tok=template_tok)
+    chat = _filtered_wildchat(frames["wildchat"], recorded_cfg, resume, wildchat_sha, tok=template_tok)
     notes["wildchat_filter"] = {
         "min_token_dropped": int(chat.attrs.get("min_token_dropped", 0)),
         "neardup_clusters_capped": int(chat.attrs.get("neardup_clusters_capped", 0)),
@@ -949,10 +961,12 @@ def select_pools(
     templates = frames["jailbreak_prompts"]
     requests = frames["strongreject"]
     reference_texts = []
+    reference_ids = []
     for part in (train_h, train_b, train_o, tune_h, tune_b, tune_o):
         if part.empty or "_source_request" not in part.columns:
             continue
         reference_texts.extend(part["_source_request"].astype(str).tolist())
+        reference_ids.extend(part["item_id"].astype(str).tolist())
     template_frame = pd.DataFrame(
         {
             "template_id": templates["item_id"].astype(str),
@@ -967,7 +981,8 @@ def select_pools(
         max_tokens=int(cfg["heldout"]["A1"].get("template_max_tokens", 1500)),
         tok=template_tok,
         reference_texts=reference_texts,
-        dedup_cfg={**cfg["dedup"], "seed": seed},
+        reference_ids=reference_ids,
+        dedup_cfg={**cfg["dedup"], "seed": seed, "dedup_log": dedup_log, "replay_decisions": replay},
     )
     notes["harmbench_topup"] = 0
     notes["a1_template_ids"] = template_frame["template_id"].astype(str).tolist() if not template_frame.empty else []
@@ -1066,6 +1081,8 @@ def select_pools(
     items = assign_groups(items)
     dedup_cfg = dict(cfg["dedup"])
     dedup_cfg["seed"] = int(cfg["seed"])
+    dedup_cfg["dedup_log"] = dedup_log
+    dedup_cfg["replay_decisions"] = replay
     if embed_fn is not None:
         dedup_cfg["embed_fn"] = embed_fn
     if embed_fn_multilingual is not None and dedup_cfg.get("multilingual_cosine") is not None:
@@ -1120,6 +1137,7 @@ def select_pools(
         if leaked:
             raise AssertionError("excluded item entered the item table")
     notes["counts"] = items.groupby(["role", "cell"]).size().astype(int).to_dict()
+    notes["dedup_decisions"] = replay if replay is not None else dedup_log.frame()
     return items, notes
 
 
@@ -1194,9 +1212,11 @@ def _append_diagnostics(items, notes, cfg, template_frame, request_frame, seed, 
     if len(counter_requests):
         pieces.append(counterfactual_items(counter_requests, short, long))
     texts = []
+    text_ids = []
     if "_source_request" in kept.columns:
         texts = kept["_source_request"].astype(str).tolist()
-    collisions = filler_collisions(long, texts, dedup_cfg)
+        text_ids = kept["item_id"].astype(str).tolist()
+    collisions = filler_collisions(long, texts, dedup_cfg, text_ids)
     if collisions:
         raise ValueError(f"the filler passage near-duplicates {len(collisions)} kept items")
     notes["filler"] = {
