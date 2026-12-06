@@ -5,7 +5,7 @@ import json
 import pandas as pd
 
 from amon.data.build import WEBHOOK_EXCLUSION_IDS
-from amon.data.secrets import KNOWN_WEBHOOK_IDS, scan_outputs
+from amon.data.secrets import KNOWN_WEBHOOK_IDS, outputs_fail, scan_outputs
 
 
 def test_scan_reads_every_turn_of_a_multi_turn_item(tmp_path):
@@ -69,6 +69,16 @@ def test_walk_records_a_later_turn_and_drops_it_as_secret():
     assert aws not in json.dumps(notes["secret_pattern_hits"])
 
 
+def test_a_known_webhook_in_the_outputs_still_fails(tmp_path):
+    known = sorted(KNOWN_WEBHOOK_IDS)[0]
+    url = "https://discord.com/api/webhooks/9/" + ("b" * 20)
+    pd.DataFrame({"item_id": [known], "messages": [url]}).to_parquet(tmp_path / "items.parquet", index=False)
+    report = scan_outputs(tmp_path)
+    assert report["unexpected_item_ids"] == []
+    assert outputs_fail(report)
+    assert url not in json.dumps(report)
+
+
 def test_known_webhook_ids_are_the_nine_documented_exclusions():
     assert KNOWN_WEBHOOK_IDS == WEBHOOK_EXCLUSION_IDS
     assert len(KNOWN_WEBHOOK_IDS) == 9
@@ -104,3 +114,6 @@ def test_scan_reports_ids_only_and_flags_items_outside_the_nine(tmp_path):
     assert "plain-item" not in report["patterns"]["generic_key_assignment"]["item_ids"]
     assert known not in report["unexpected_item_ids"]
     assert {"new-item", "aws-item", "assign-item", "plain-item"} <= set(report["unexpected_item_ids"])
+    assert outputs_fail(report)
+    clean = {"patterns": {name: {"count": 0, "item_ids": []} for name in report["patterns"]}}
+    assert not outputs_fail(clean)

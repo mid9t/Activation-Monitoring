@@ -17,7 +17,7 @@ from amon.data.build import (
     require_cells,
 )
 from amon.data.diff import fate_diff, refuse_fa173b0_baseline
-from amon.data.secrets import scan_outputs
+from amon.data.secrets import outputs_fail, scan_outputs
 from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
@@ -169,13 +169,11 @@ def main(argv: list[str] | None = None) -> int:
     secret_path = root / "processed" / "reports" / "secret_scan.json"
     write_json(secret_path, secret_report)
     archived = _archive_this_build(root, processed)
-    if output_scan["unexpected_item_ids"]:
-        print("secret scan found items in the outputs", file=sys.stderr)
-        unexpected = set(output_scan["unexpected_item_ids"])
+    if outputs_fail(output_scan):
+        print("secret scan found a hit in the outputs", file=sys.stderr)
         for name, payload in output_scan["patterns"].items():
-            found = [item for item in payload["item_ids"] if item in unexpected]
-            if found:
-                print(f"{name}: {', '.join(found)}", file=sys.stderr)
+            if int(payload.get("count") or 0):
+                print(f"{name}: {', '.join(payload.get('item_ids') or [])}", file=sys.stderr)
         return 1
     print(f"archived build: {archived}", flush=True)
     print(verdict)

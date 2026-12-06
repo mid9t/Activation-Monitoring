@@ -75,6 +75,11 @@ def record_pattern_hits(notes: dict, hits: dict[str, list[str]]) -> None:
         bucket[name] = sorted(merged)
 
 
+def outputs_fail(scan: dict) -> bool:
+    """True when any secret pattern matched a written output."""
+    return any(int((payload or {}).get("count") or 0) > 0 for payload in (scan.get("patterns") or {}).values())
+
+
 def scan_outputs(root: Path, known_ids: frozenset[str] | set[str] | None = None) -> dict:
     """Counts and item ids per pattern. Match text is discarded."""
     known = set(known_ids if known_ids is not None else KNOWN_WEBHOOK_IDS)
