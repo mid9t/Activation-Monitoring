@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     models = load_config("models.yaml")
     root = paths.data_root
     data_cfg["excluded_item_ids"] = sorted(
-        load_c_code_exclusion_ids(repo_root() / data_cfg["c_code_exclusions"])
+        load_c_code_exclusion_ids(repo_root() / data_cfg["webhook_exclusions"])
     )
     resume = ResumeStore(root)
     from transformers import AutoTokenizer

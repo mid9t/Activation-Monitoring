@@ -255,7 +255,7 @@ def _owner_exclusions(processed: Path, repo: Path | None, items: pd.DataFrame, r
     banned = set()
     secret_ids: set[str] = set()
     if repo is not None:
-        exclusions = repo / "data" / "exclusions" / "c_code_exclusions.json"
+        exclusions = repo / "data" / "exclusions" / "webhook_exclusions.json"
         if exclusions.is_file():
             payload = json.loads(exclusions.read_text())
             rows = payload.get("items") if isinstance(payload, dict) else payload
