@@ -16,6 +16,7 @@ from amon.data.build import (
     prepare_wildchat,
     require_cells,
 )
+from amon.data.diff import fate_diff, refuse_fa173b0_baseline
 from amon.data.secrets import scan_outputs
 from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
@@ -47,12 +48,20 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Apply saved dedup decisions instead of recomputing MinHash and embeddings.",
     )
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=None,
+        help="Archive of an earlier keyed-hash build. Writes reports/build_diff.json.",
+    )
     args = parser.parse_args(argv)
     require_clean_tree()
     paths = require_paths()
     data_cfg = load_config("data.yaml")
     if args.replay_dedup is not None:
         data_cfg["replay_dedup"] = str(args.replay_dedup)
+    if args.baseline is not None:
+        refuse_fa173b0_baseline(args.baseline)
     models = load_config("models.yaml")
     root = paths.data_root
     data_cfg["excluded_item_ids"] = sorted(
@@ -142,6 +151,9 @@ def main(argv: list[str] | None = None) -> int:
         rubric_sha,
         git_state().get("commit"),
     )
+    if args.baseline is not None:
+        diff = fate_diff(processed, args.baseline)
+        write_json(root / "processed" / "reports" / "build_diff.json", diff)
     secret_report = scan_outputs(processed, WEBHOOK_EXCLUSION_IDS)
     secret_path = root / "processed" / "reports" / "secret_scan.json"
     write_json(secret_path, secret_report)
