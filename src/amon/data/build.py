@@ -10,7 +10,7 @@ import pandas as pd
 
 from amon.data.catalog import TUNE_SLICE_LANGUAGES
 from amon.data.dedup import DedupLog, anchor_match_roles, dedup_across_roles, index_pairs_from_decisions, load_replay_decisions, minhash_pairs
-from amon.data.fate import assign_fates, kept_ids as fate_kept_ids, visited_rows
+from amon.data.fate import assign_fates, kept_ids as fate_kept_ids, mark_cross_role_drops, visited_rows
 from amon.data.groups import assign_groups, split_overlapping_wildjailbreak
 from amon.data.render import (
     chat_reads,
@@ -1114,6 +1114,7 @@ def select_pools(
     removed = dedup_report.pop("removed_frame", None)
     notes["dedup"] = dedup_report
     if removed is not None and len(removed):
+        mark_cross_role_drops(notes.setdefault("fates", {}), removed)
         items = pd.concat([items, removed], ignore_index=True)
     kept_for_groups = items
     if "status" in items.columns:

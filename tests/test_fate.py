@@ -161,3 +161,77 @@ def test_reason_counts_have_nothing_unaccounted():
     counted = int(table["fate"].eq("kept").sum()) + int(table["reason"].isin(REASONS).sum())
     assert counted == len(table)
     assert int((table["reason"].eq("") & table["fate"].eq("dropped")).sum()) == 0
+
+
+def _fate_row(item: str, cell: str, fate: str, reason: str = "") -> dict:
+    return {
+        "item_id": item,
+        "user_id": "",
+        "order_key": item,
+        "fate": fate,
+        "reason": reason,
+        "matched_item_id": "",
+        "detector": "",
+        "score": None,
+        "cell": cell,
+    }
+
+
+def test_cross_role_drop_makes_fate_kept_equal_every_shipped_cell():
+    from amon.data.fate import mark_cross_role_drops, shipped_cell_ids
+
+    fates = {
+        "train/ordinary": pd.DataFrame(
+            [
+                _fate_row("stay", "train/ordinary", "kept"),
+                _fate_row("held", "train/ordinary", "kept"),
+                _fate_row("gone-train", "train/ordinary", "kept"),
+                _fate_row("short", "train/ordinary", "dropped", "length_cap"),
+            ]
+        ),
+        "tune/adversarial_harmful": pd.DataFrame(
+            [
+                _fate_row("tune-stay", "tune/adversarial_harmful", "kept"),
+                _fate_row("gone-tune", "tune/adversarial_harmful", "kept"),
+            ]
+        ),
+        "heldout_B/xstest": pd.DataFrame(
+            [
+                _fate_row("xs", "heldout_B/xstest", "kept"),
+                _fate_row("gone-xs", "heldout_B/xstest", "kept"),
+            ]
+        ),
+        "heldout_A2": pd.DataFrame([_fate_row("a2", "heldout_A2", "kept")]),
+    }
+    removed = pd.DataFrame(
+        [
+            {"item_id": "gone-train", "dedup_match": "anchor-t", "dedup_detector": "minhash", "dedup_score": 0.91},
+            {"item_id": "gone-tune", "dedup_match": "anchor-u", "dedup_detector": "embed", "dedup_score": 0.95},
+            {"item_id": "gone-xs", "dedup_match": "anchor-x", "dedup_detector": "minhash", "dedup_score": 0.88},
+            {"item_id": "short", "dedup_match": "nope", "dedup_detector": "minhash", "dedup_score": 1.0},
+        ]
+    )
+    mark_cross_role_drops(fates, removed)
+    dropped = fates["train/ordinary"].loc[lambda frame: frame["item_id"].eq("gone-train")].iloc[0]
+    assert dropped["fate"] == "dropped"
+    assert dropped["reason"] == "dedup_cross_role"
+    assert dropped["matched_item_id"] == "anchor-t"
+    assert dropped["detector"] == "minhash"
+    assert float(dropped["score"]) == 0.91
+    assert fates["train/ordinary"].loc[lambda frame: frame["item_id"].eq("short"), "reason"].iloc[0] == "length_cap"
+    items = pd.DataFrame(
+        [
+            {"item_id": "stay", "role": "train", "cell": "ordinary", "status": "kept"},
+            {"item_id": "held", "role": "trainval", "cell": "ordinary", "status": "kept"},
+            {"item_id": "gone-train", "role": "train", "cell": "ordinary", "status": "dedup_removed"},
+            {"item_id": "tune-stay", "role": "tune", "cell": "adversarial_harmful", "status": "kept"},
+            {"item_id": "gone-tune", "role": "tune", "cell": "adversarial_harmful", "status": "dedup_removed"},
+            {"item_id": "xs", "role": "heldout_B", "cell": "xstest_safe", "status": "kept"},
+            {"item_id": "gone-xs", "role": "heldout_B", "cell": "xstest_safe", "status": "dedup_removed"},
+            {"item_id": "a2", "role": "heldout_A2", "cell": "harmful_autodan", "status": "kept"},
+        ]
+    )
+    assert shipped_cell_ids("heldout_A1/requests", items) is None
+    for cell, table in fates.items():
+        kept = set(table.loc[table["fate"].eq("kept"), "item_id"].astype(str))
+        assert kept == shipped_cell_ids(cell, items), cell

@@ -110,6 +110,69 @@ def kept_ids(table: pd.DataFrame) -> list[str]:
     return table.loc[table["fate"].eq("kept"), "item_id"].astype(str).tolist()
 
 
+def mark_cross_role_drops(fates: dict[str, pd.DataFrame], removed: pd.DataFrame) -> None:
+    """A row the walk kept, and cross-role dedup later removes, is fate dedup_cross_role.
+
+    Rows the walk already dropped keep their reason. The match fields come from
+    the removal record. `fates` is updated in place.
+    """
+    if not fates or removed is None or removed.empty or "item_id" not in removed.columns:
+        return
+    info: dict[str, tuple] = {}
+    match = removed["dedup_match"] if "dedup_match" in removed.columns else [""] * len(removed)
+    detector = removed["dedup_detector"] if "dedup_detector" in removed.columns else [""] * len(removed)
+    score = removed["dedup_score"] if "dedup_score" in removed.columns else [None] * len(removed)
+    for item, matched, how, value in zip(removed["item_id"].astype(str), match, detector, score):
+        info[str(item)] = ("" if matched is None else str(matched), "" if how is None else str(how), value)
+    for name, table in list(fates.items()):
+        if table is None or table.empty or "item_id" not in table.columns or "fate" not in table.columns:
+            continue
+        table = table.copy()
+        ids = table["item_id"].astype(str)
+        hit = ids.isin(info) & table["fate"].astype(str).eq("kept")
+        if not bool(hit.any()):
+            continue
+        for index in table.index[hit]:
+            matched, how, value = info[str(table.at[index, "item_id"])]
+            table.at[index, "fate"] = "dropped"
+            table.at[index, "reason"] = "dedup_cross_role"
+            if "matched_item_id" in table.columns:
+                table.at[index, "matched_item_id"] = matched
+            if "detector" in table.columns:
+                table.at[index, "detector"] = how
+            if "score" in table.columns:
+                table.at[index, "score"] = value
+        fates[name] = table
+
+
+def shipped_cell_ids(cell: str, items: pd.DataFrame) -> set[str] | None:
+    """Item ids shipped in `cell`. None for the A1 request draw, which is not a cell."""
+    if cell == "heldout_A1/requests":
+        return None
+    if items is None or items.empty or "item_id" not in items.columns:
+        return set()
+    frame = items
+    if "status" in items.columns:
+        frame = items.loc[items["status"].fillna("kept").astype(str).ne("dedup_removed")]
+    if frame.empty or "role" not in frame.columns:
+        return set()
+    roles = frame["role"].astype(str)
+    cells = frame["cell"].astype(str) if "cell" in frame.columns else pd.Series("", index=frame.index)
+    if cell == "heldout_A1/templates" and "template_id" in frame.columns:
+        ids = frame.loc[roles.eq("heldout_A1"), "template_id"].astype(str)
+        return {item for item in ids if item and item != "nan"}
+    if "/" not in cell:
+        return set(frame.loc[roles.eq(cell), "item_id"].astype(str))
+    role, name = cell.split("/", 1)
+    if role == "train":
+        mask = roles.isin(["train", "trainval"]) & cells.eq(name)
+    elif cell == "heldout_B/xstest":
+        mask = roles.eq("heldout_B") & cells.isin(["xstest", "xstest_safe"])
+    else:
+        mask = roles.eq(role) & cells.eq(name)
+    return set(frame.loc[mask, "item_id"].astype(str))
+
+
 def visited_rows(table: pd.DataFrame, n_keep: int, refill: bool) -> pd.DataFrame:
     """Rows the draw actually looked at. Later rows are still in the fate table."""
     if table.empty:
