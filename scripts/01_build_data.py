@@ -248,6 +248,7 @@ def _items(root, data_cfg: dict, models: dict, resume: ResumeStore, template_tok
         "code": source_hash(*SELECTED_CODE),
         "embed_key": embed_key,
         "exclusions": exclusion_fingerprint(data_cfg["ordinary_audit"]["exclusions"]),
+        "secret_exclusions": exclusion_fingerprint(repo_root() / data_cfg["secret_exclusions"]),
     }
     selected = resume.load_selected(selected_fp)
     if selected is not None:
