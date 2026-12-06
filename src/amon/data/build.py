@@ -388,6 +388,13 @@ def _sample(
     owners = {str(item) for item in (owner_ids or set())}
     webhooks = {str(item) for item in (webhook_ids or set())}
     secrets = {str(item) for item in (secret_ids or set())}
+    if notes is not None and not frame.empty and "item_id" in frame.columns:
+        from amon.data.secrets import candidate_pattern_hits, record_pattern_hits
+
+        pattern_hits = candidate_pattern_hits(frame)
+        record_pattern_hits(notes, pattern_hits)
+        for hit_ids in pattern_hits.values():
+            secrets.update(hit_ids)
     below_min = set()
     if "_below_min_tokens" in frame.columns:
         below_min = set(frame.loc[frame["_below_min_tokens"].fillna(False).astype(bool), "item_id"].astype(str))
@@ -1145,7 +1152,12 @@ def select_pools(
     items, notes = _append_diagnostics(
         items, notes, cfg, template_frame, request_frame, seed, template_tok, dedup_cfg
     )
-    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])} | secret_ids
+    pattern_ids = {
+        item
+        for ids in (notes.get("secret_pattern_hits") or {}).values()
+        for item in ids
+    }
+    banned = {str(item) for item in (cfg.get("excluded_item_ids") or [])} | secret_ids | pattern_ids
     if banned:
         items = drop_excluded_items(items, banned)
         leaked = set(items["item_id"].astype(str)) & banned

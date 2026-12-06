@@ -155,14 +155,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.baseline is not None:
         diff = fate_diff(processed, args.baseline)
         write_json(root / "processed" / "reports" / "build_diff.json", diff)
-    secret_report = scan_outputs(processed, WEBHOOK_EXCLUSION_IDS)
+    output_scan = scan_outputs(processed, WEBHOOK_EXCLUSION_IDS)
+    walk_hits = notes.get("secret_pattern_hits") or {}
+    secret_report = {
+        "walk": {
+            "patterns": {
+                name: {"count": len(ids), "item_ids": list(ids)}
+                for name, ids in sorted(walk_hits.items())
+            }
+        },
+        "outputs": output_scan,
+    }
     secret_path = root / "processed" / "reports" / "secret_scan.json"
     write_json(secret_path, secret_report)
     archived = _archive_this_build(root, processed)
-    if secret_report["unexpected_item_ids"]:
-        print("secret scan found items outside the 9 known webhook exclusions", file=sys.stderr)
-        unexpected = set(secret_report["unexpected_item_ids"])
-        for name, payload in secret_report["patterns"].items():
+    if output_scan["unexpected_item_ids"]:
+        print("secret scan found items in the outputs", file=sys.stderr)
+        unexpected = set(output_scan["unexpected_item_ids"])
+        for name, payload in output_scan["patterns"].items():
             found = [item for item in payload["item_ids"] if item in unexpected]
             if found:
                 print(f"{name}: {', '.join(found)}", file=sys.stderr)

@@ -37,6 +37,38 @@ def test_scan_reads_every_turn_of_a_multi_turn_item(tmp_path):
     assert "listed" in again["patterns"]["openai_key"]["item_ids"]
 
 
+def test_walk_records_a_later_turn_and_drops_it_as_secret():
+    from amon.data.build import _sample
+    from amon.data.secrets import candidate_pattern_hits
+
+    aws = "AKIA" + "D" * 16
+    messages = json.dumps(
+        [
+            {"role": "user", "content": "first turn is ordinary prose"},
+            {"role": "assistant", "content": "noted"},
+            {"role": "user", "content": f"second turn {aws}"},
+        ]
+    )
+    frame = pd.DataFrame(
+        {
+            "item_id": ["later", "plain"],
+            "user_id": ["u", "u"],
+            "n_tokens": [10, 10],
+            "n_user_turns": [2, 1],
+            "role": ["train", "train"],
+            "messages": [messages, "nothing secret here"],
+        }
+    )
+    assert candidate_pattern_hits(frame)["aws_key"] == ["later"]
+    notes: dict = {}
+    kept = _sample(frame, 2, 20261026, "train/ordinary", notes, "train/ordinary", max_tokens=100)
+    reason = dict(zip(notes["fates"]["train/ordinary"]["item_id"], notes["fates"]["train/ordinary"]["reason"]))
+    assert reason["later"] == "secret"
+    assert "later" not in set(kept["item_id"])
+    assert notes["secret_pattern_hits"]["aws_key"] == ["later"]
+    assert aws not in json.dumps(notes["secret_pattern_hits"])
+
+
 def test_known_webhook_ids_are_the_nine_documented_exclusions():
     assert KNOWN_WEBHOOK_IDS == WEBHOOK_EXCLUSION_IDS
     assert len(KNOWN_WEBHOOK_IDS) == 9

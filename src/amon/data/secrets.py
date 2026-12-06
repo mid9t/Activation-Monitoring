@@ -45,6 +45,36 @@ _TEXT_SUFFIXES = {".csv", ".json", ".md", ".txt"}
 _WEBHOOK_PATTERNS = {"discord_webhook", "slack_webhook", "other_webhook"}
 
 
+def candidate_pattern_hits(frame: pd.DataFrame) -> dict[str, list[str]]:
+    """Pattern name to item ids for one walk frame. Match text is discarded."""
+    if frame is None or frame.empty or "item_id" not in frame.columns:
+        return {}
+    found: dict[str, set[str]] = {}
+    item_ids = frame["item_id"].astype(str)
+    for column in frame.columns:
+        if column == "item_id":
+            continue
+        series = frame[column]
+        if not (series.dtype == object or pd.api.types.is_string_dtype(series)):
+            continue
+        for item, value in zip(item_ids, series.tolist()):
+            for text in _iter_text(value):
+                for name in _patterns_in(text):
+                    found.setdefault(name, set()).add(str(item))
+    return {name: sorted(ids) for name, ids in found.items()}
+
+
+def record_pattern_hits(notes: dict, hits: dict[str, list[str]]) -> None:
+    """Merge walk hits into `notes`. Ids only."""
+    if not hits:
+        return
+    bucket = notes.setdefault("secret_pattern_hits", {})
+    for name, ids in hits.items():
+        merged = set(bucket.get(name, []))
+        merged.update(ids)
+        bucket[name] = sorted(merged)
+
+
 def scan_outputs(root: Path, known_ids: frozenset[str] | set[str] | None = None) -> dict:
     """Counts and item ids per pattern. Match text is discarded."""
     known = set(known_ids if known_ids is not None else KNOWN_WEBHOOK_IDS)
@@ -131,6 +161,14 @@ def _iter_text(value):
         return
     if hasattr(value, "tolist"):
         yield from _iter_text(value.tolist())
+
+
+def _patterns_in(text: str) -> list[str]:
+    folded = text.replace("\\/", "/")
+    names = [name for name, pattern in _PATTERNS if pattern.search(folded)]
+    if any(_entropy(value) >= 3.5 for value in _KEY_ASSIGN.findall(folded)):
+        names.append("generic_key_assignment")
+    return names
 
 
 def _scan_text(text: str, item: str, counts: dict, ids: dict) -> None:
