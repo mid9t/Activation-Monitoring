@@ -8,7 +8,15 @@ from pathlib import Path
 
 from amon.config import load_config, require_paths
 from amon.data import acceptance, normalize, render_and_tokenize, select_pools
-from amon.data.build import cell_acceptance_table, cell_counts, load_c_code_exclusion_ids, prepare_wildchat, require_cells
+from amon.data.build import (
+    WEBHOOK_EXCLUSION_IDS,
+    cell_acceptance_table,
+    cell_counts,
+    load_c_code_exclusion_ids,
+    prepare_wildchat,
+    require_cells,
+)
+from amon.data.secrets import scan_outputs
 from amon.data.render import write_input_ids
 from amon.data.audit import SELECTED_CODE, exclusion_fingerprint
 from amon.data.build import length_accounting
@@ -134,7 +142,18 @@ def main(argv: list[str] | None = None) -> int:
         rubric_sha,
         git_state().get("commit"),
     )
+    secret_report = scan_outputs(processed, WEBHOOK_EXCLUSION_IDS)
+    secret_path = root / "processed" / "reports" / "secret_scan.json"
+    write_json(secret_path, secret_report)
     archived = _archive_this_build(root, processed)
+    if secret_report["unexpected_item_ids"]:
+        print("secret scan found items outside the 9 known webhook exclusions", file=sys.stderr)
+        unexpected = set(secret_report["unexpected_item_ids"])
+        for name, payload in secret_report["patterns"].items():
+            found = [item for item in payload["item_ids"] if item in unexpected]
+            if found:
+                print(f"{name}: {', '.join(found)}", file=sys.stderr)
+        return 1
     print(f"archived build: {archived}", flush=True)
     print(verdict)
     if not verdict["pass"]:

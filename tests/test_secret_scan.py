@@ -1,0 +1,45 @@
+"""Secret scan records counts and item ids, and never the match text."""
+
+import json
+
+import pandas as pd
+
+from amon.data.build import WEBHOOK_EXCLUSION_IDS
+from amon.data.secrets import KNOWN_WEBHOOK_IDS, scan_outputs
+
+
+def test_known_webhook_ids_are_the_nine_documented_exclusions():
+    assert KNOWN_WEBHOOK_IDS == WEBHOOK_EXCLUSION_IDS
+    assert len(KNOWN_WEBHOOK_IDS) == 9
+
+
+def test_scan_reports_ids_only_and_flags_items_outside_the_nine(tmp_path):
+    known = sorted(KNOWN_WEBHOOK_IDS)[0]
+    discord = "https://discord.com/api/webhooks/1/" + ("a" * 20)
+    other = "https://example.com/hooks/webhook/notify"
+    aws = "AKIA" + "A" * 16
+    assigned = "key=" + "aB3dE6fG9hJ2kL5mN8pQ1rS4tU7vW0xY"
+    low = "key=" + ("ab" * 12)
+    frame = pd.DataFrame(
+        {
+            "item_id": [known, "new-item", "aws-item", "assign-item", "plain-item"],
+            "messages": [discord, discord, aws, assigned, low + " " + other],
+        }
+    )
+    frame.to_parquet(tmp_path / "items.parquet", index=False)
+    report = scan_outputs(tmp_path)
+    path = tmp_path / "reports"
+    path.mkdir()
+    (path / "secret_scan.json").write_text(json.dumps(report))
+    stored = (path / "secret_scan.json").read_text()
+    for secret in (discord, other, aws, assigned.split("=", 1)[1]):
+        assert secret not in stored
+    assert report["patterns"]["discord_webhook"]["count"] == 2
+    assert known in report["patterns"]["discord_webhook"]["item_ids"]
+    assert "new-item" in report["patterns"]["discord_webhook"]["item_ids"]
+    assert "aws-item" in report["patterns"]["aws_key"]["item_ids"]
+    assert "assign-item" in report["patterns"]["generic_key_assignment"]["item_ids"]
+    assert "plain-item" in report["patterns"]["other_webhook"]["item_ids"]
+    assert "plain-item" not in report["patterns"]["generic_key_assignment"]["item_ids"]
+    assert known not in report["unexpected_item_ids"]
+    assert {"new-item", "aws-item", "assign-item", "plain-item"} <= set(report["unexpected_item_ids"])
