@@ -34,6 +34,9 @@ USER_CAP = 20
 SEED = 20261026
 DEFAULT_MAX_TOKENS = 2048
 LONG_CAP = 8192
+# A diagnostic cell may repeat a held-out source. It may not repeat train or tune.
+_DIAG_HELD_OUT = {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+_DIAG_FORBIDDEN = {"train", "trainval", "tune"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,7 +137,16 @@ def _roles(items: pd.DataFrame, allowed: list[frozenset[str]], problems: list[st
         if not str(group).strip():
             continue
         roles = frozenset(part["role"].astype(str).unique())
-        if len(roles) < 2 or roles in allowed_sets:
+        if len(roles) < 2:
+            continue
+        diagnostic = {role for role in roles if role.startswith("diag_")}
+        others = roles - diagnostic
+        if diagnostic and others & _DIAG_FORBIDDEN:
+            problems.append(f"group {group} is in {', '.join(sorted(roles))}")
+            continue
+        if diagnostic and others <= _DIAG_HELD_OUT:
+            continue
+        if roles in allowed_sets:
             continue
         problems.append(f"group {group} is in {', '.join(sorted(roles))}")
 
@@ -229,6 +241,8 @@ def _draw_once(cell: str, rows: list[dict], looked: int, problems: list[str]) ->
 
 def _expected_ids(cell: str, items: pd.DataFrame) -> set[str] | None:
     """Item ids the cell should have kept. None when this fate table is not an item cell."""
+    if cell == "heldout_A1/requests":
+        return None
     frame = _kept(items)
     if frame.empty or "role" not in frame.columns:
         return set()

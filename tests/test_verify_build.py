@@ -164,6 +164,47 @@ def test_user_in_two_roles_fails(tmp_path):
     assert any(problem.startswith("user ") for problem in problems)
 
 
+def test_diag_cells_may_share_groups_with_diag_and_heldout_cells(tmp_path):
+    processed = _tree(tmp_path, group_roles=(("as-is", "diag_A2_asis"), ("a2", "heldout_A2")))
+    items = pd.read_parquet(processed / "items.parquet")
+    shared = items.iloc[[0]].copy()
+    other = items.iloc[[0]].copy()
+    shared["item_id"] = "diag-copy"
+    shared["role"] = "diag_A1_unwrapped"
+    shared["group_id"] = "diag-pair"
+    other["item_id"] = "diag-original"
+    other["role"] = "diag_counterfactual"
+    other["group_id"] = "diag-pair"
+    items = pd.concat([items, shared, other], ignore_index=True)
+    items.to_parquet(processed / "items.parquet", index=False)
+    problems = verify_build(processed, tmp_path / "repo")
+    assert not any(problem.startswith("group ") for problem in problems)
+
+
+def test_a_diag_group_in_train_fails(tmp_path):
+    processed = _tree(tmp_path)
+    items = pd.read_parquet(processed / "items.parquet")
+    extra = items.iloc[[0]].copy()
+    extra["item_id"] = "diag-in-train"
+    extra["role"] = "diag_counterfactual"
+    extra["group_id"] = items.iloc[0]["group_id"]
+    items = pd.concat([items, extra], ignore_index=True)
+    items.to_parquet(processed / "items.parquet", index=False)
+    problems = verify_build(processed, tmp_path / "repo")
+    assert any(problem.startswith("group ") and "diag_counterfactual" in problem and "train" in problem for problem in problems)
+
+
+def test_request_fate_is_not_an_item_cell(tmp_path):
+    processed = _tree(tmp_path)
+    cell = "heldout_A1/requests"
+    fate = _passing_fate(cell, {}, 1, ["request-only"])
+    directory = processed / "pools" / "heldout_A1"
+    directory.mkdir(parents=True, exist_ok=True)
+    fate.to_parquet(directory / "requests_fate.parquet", index=False)
+    problems = verify_build(processed, tmp_path / "repo")
+    assert not any("requests" in problem for problem in problems)
+
+
 def test_undeclared_shared_group_fails(tmp_path):
     processed = _tree(tmp_path)
     items = pd.read_parquet(processed / "items.parquet")
