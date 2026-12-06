@@ -178,42 +178,75 @@ def exclusion_fingerprint(path: Path | str) -> str:
 def draw_ordinary_v2(
     fate: pd.DataFrame,
     items: pd.DataFrame,
-    n: int,
     seed: int,
+    n_random: int = 200,
+    n_non_english: int = 50,
+    n_flagged: int = 30,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """200 kept ordinary rows, then a blind shuffle. No flagged stratum.
+    """Blind v2 sheet: kept English ordinary, kept C-languages, and containment flags.
 
-    `fate` is the train/ordinary and tune/ordinary fate tables stacked together.
-    Every drawn id is a kept row of one of those tables.
+    The English draw uses salt `ordinary_audit_v2/random`. The C-languages draw
+    uses `ordinary_audit_v2/non_english`. The flagged draw uses
+    `ordinary_audit_v2/flagged`. Audit ids are assigned after one shuffle with
+    salt `ordinary_audit_v2/sheet`, so a stratum is not a block of ids.
     """
     from amon.data.textutil import seeded_order
 
-    cells = {"train/ordinary", "tune/ordinary"}
-    kept = fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].astype(str).isin(cells)].copy()
-    ids = kept["item_id"].astype(str).drop_duplicates().tolist()
-    chosen = seeded_order(ids, seed=seed, salt="ordinary_audit_v2/random")[: max(int(n), 0)]
-    sheet_order = seeded_order(chosen, seed=seed, salt="ordinary_audit_v2/sheet")
-    cell_of = dict(zip(kept["item_id"].astype(str), kept["cell"].astype(str)))
-    text_of = {}
-    if not items.empty and "item_id" in items.columns:
-        text_col = "_source_request" if "_source_request" in items.columns else "text"
-        if text_col in items.columns:
-            text_of = dict(zip(items["item_id"].astype(str), items[text_col].fillna("").astype(str)))
+    fate = fate.copy()
+    fate["item_id"] = fate["item_id"].astype(str)
+    fate["cell"] = fate["cell"].astype(str)
+    flagged = fate.iloc[0:0]
+    if "reason" in fate.columns:
+        flagged = fate.loc[fate["reason"].astype(str).eq("containment")]
+    picks = [
+        ("random", _kept(fate, {"train/ordinary", "tune/ordinary"}), n_random, "ordinary_audit_v2/random"),
+        ("non_english", _kept(fate, {"heldout_C/non_english"}), n_non_english, "ordinary_audit_v2/non_english"),
+        ("flagged", flagged, n_flagged, "ordinary_audit_v2/flagged"),
+    ]
+    chosen = []
+    seen = set()
+    for stratum, pool, n, salt in picks:
+        ids = [item for item in pool["item_id"].drop_duplicates().tolist() if item not in seen]
+        cell_of = dict(zip(pool["item_id"], pool["cell"]))
+        for item in seeded_order(ids, seed=seed, salt=salt)[: max(int(n), 0)]:
+            seen.add(item)
+            chosen.append((stratum, item, cell_of.get(item, "")))
+    order = seeded_order([item for _stratum, item, _cell in chosen], seed=seed, salt="ordinary_audit_v2/sheet")
+    rank = {item: index for index, item in enumerate(order)}
+    chosen.sort(key=lambda row: rank[row[1]])
+    text_of = _item_text(items)
     rows = []
-    for index, item in enumerate(sheet_order):
+    for index, (stratum, item, cell) in enumerate(chosen):
         rows.append(
             {
                 "audit_id": f"{index:04d}",
                 "item_id": item,
-                "cell": cell_of.get(item, ""),
+                "cell": cell,
+                "stratum": stratum,
                 "text": text_of.get(item, ""),
             }
         )
     drawn = pd.DataFrame(rows)
-    sheet = drawn[["audit_id", "text"]].copy() if len(drawn) else pd.DataFrame(columns=["audit_id", "text"])
+    columns = ["audit_id", "item_id", "cell", "stratum", "text"]
+    if drawn.empty:
+        drawn = pd.DataFrame(columns=columns)
+    sheet = drawn[["audit_id", "text"]].copy()
     sheet["label"] = ""
-    key = drawn[["audit_id", "item_id", "cell"]].copy() if len(drawn) else pd.DataFrame(columns=["audit_id", "item_id", "cell"])
+    key = drawn[["audit_id", "item_id", "cell", "stratum"]].copy()
     return sheet, key
+
+
+def _kept(fate: pd.DataFrame, cells: set[str]) -> pd.DataFrame:
+    return fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].isin(cells)]
+
+
+def _item_text(items: pd.DataFrame) -> dict[str, str]:
+    if items.empty or "item_id" not in items.columns:
+        return {}
+    text_col = "_source_request" if "_source_request" in items.columns else "text" if "text" in items.columns else ""
+    if not text_col:
+        return {}
+    return dict(zip(items["item_id"].astype(str), items[text_col].fillna("").astype(str)))
 
 
 def audit_sample(

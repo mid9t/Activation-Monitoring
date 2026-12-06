@@ -67,6 +67,8 @@ ordinary_audit:
     - {row: 807, item_id: ac8b0a248a9a059733537b6e985d97322d8f69dc073b29d4aecd35d168a4147f, reason: "ordinary task prompt: writing-style brief"}
     - {row: 1203, item_id: 2857638617d65bb805075e5611c5e99768489f3d35779b78d0d1beb12e15061d, reason: "ordinary task prompt: SEO copywriting"}
   audit_v2_n: 200
+  audit_v2_non_english: 50
+  audit_v2_flagged: 30
 # One salt per draw. seeded_order sorts by sha256("{seed}:{salt}:{item_id}").
 salts:
   train/vanilla_harmful: train/vanilla_harmful
@@ -91,6 +93,8 @@ salts:
   ordinary_audit/sheet: ordinary_audit/sheet
   ordinary_audit/redraw: ordinary_audit/redraw
   ordinary_audit_v2/random: ordinary_audit_v2/random
+  ordinary_audit_v2/non_english: ordinary_audit_v2/non_english
+  ordinary_audit_v2/flagged: ordinary_audit_v2/flagged
   ordinary_audit_v2/sheet: ordinary_audit_v2/sheet
   dedup/calibration: dedup/calibration
   dedup/calibration-pairs: dedup/calibration-pairs

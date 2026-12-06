@@ -53,22 +53,32 @@ def test_ordinary_v2_draws_only_kept_ordinary_rows():
 
     fate = pd.DataFrame(
         {
-            "item_id": ["kept-a", "kept-b", "dropped", "other"],
-            "fate": ["kept", "kept", "dropped", "kept"],
-            "cell": ["train/ordinary", "tune/ordinary", "train/ordinary", "heldout_C/code"],
+            "item_id": ["kept-a", "kept-b", "dropped", "other", "zh-1", "flag-1"],
+            "fate": ["kept", "kept", "dropped", "kept", "kept", "dropped"],
+            "cell": [
+                "train/ordinary",
+                "tune/ordinary",
+                "train/ordinary",
+                "heldout_C/code",
+                "heldout_C/non_english",
+                "heldout_C/non_english",
+            ],
+            "reason": ["", "", "length_cap", "", "", "containment"],
         }
     )
     items = pd.DataFrame(
         {
-            "item_id": ["kept-a", "kept-b", "dropped", "other"],
-            "_source_request": ["alpha", "beta", "gone", "code"],
+            "item_id": ["kept-a", "kept-b", "dropped", "other", "zh-1", "flag-1"],
+            "_source_request": ["alpha", "beta", "gone", "code", "zhongwen", "template"],
         }
     )
-    sheet, key = draw_ordinary_v2(fate, items, n=10, seed=20261026)
-    assert set(key["item_id"]) == {"kept-a", "kept-b"}
+    sheet, key = draw_ordinary_v2(fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10)
+    assert set(key.loc[key["stratum"].eq("random"), "item_id"]) == {"kept-a", "kept-b"}
+    assert set(key.loc[key["stratum"].eq("non_english"), "item_id"]) == {"zh-1"}
+    assert set(key.loc[key["stratum"].eq("flagged"), "item_id"]) == {"flag-1"}
     assert set(sheet["label"]) == {""}
     assert list(sheet.columns) == ["audit_id", "text", "label"]
-    again, _key_again = draw_ordinary_v2(fate, items, n=10, seed=20261026)
+    again, _key_again = draw_ordinary_v2(fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10)
     assert sheet["text"].tolist() == again["text"].tolist()
 
 

@@ -64,18 +64,19 @@ def _draw_v2() -> int:
 
     cfg = load_config("data.yaml")
     root = require_paths().data_root / "processed"
-    frames = []
-    for cell in ("train/ordinary", "tune/ordinary"):
-        path = root / "pools" / f"{cell}_fate.parquet"
-        if not path.is_file():
-            raise SystemExit(f"missing fate table {path}")
-        frames.append(pd.read_parquet(path))
     items = pd.read_parquet(root / "items.parquet")
+    pools = root / "pools"
+    frames = [pd.read_parquet(path) for path in sorted(pools.glob("**/*_fate.parquet"))]
+    if not frames:
+        raise SystemExit(f"missing fate tables under {pools}")
+    audit_cfg = cfg["ordinary_audit"]
     sheet, key = draw_ordinary_v2(
         pd.concat(frames, ignore_index=True),
         items,
-        int(cfg["ordinary_audit"].get("audit_v2_n", 200)),
         int(cfg["seed"]),
+        n_random=int(audit_cfg.get("audit_v2_n", 200)),
+        n_non_english=int(audit_cfg.get("audit_v2_non_english", 50)),
+        n_flagged=int(audit_cfg.get("audit_v2_flagged", 30)),
     )
     folder = repo_root() / "prereg" / "audit"
     folder.mkdir(parents=True, exist_ok=True)
