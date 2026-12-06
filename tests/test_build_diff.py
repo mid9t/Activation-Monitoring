@@ -41,3 +41,14 @@ def test_diff_lists_added_and_removed_ids_with_both_reasons(tmp_path):
 def test_fa173b0_is_not_a_baseline():
     with pytest.raises(SystemExit, match="fa173b0"):
         refuse_fa173b0_baseline(Path("processed_archive/builds/fa173b0"))
+
+
+def test_a_failed_archive_is_not_a_baseline(tmp_path):
+    failed = tmp_path / "ae6a271_20261206T044024Z_failed"
+    failed.mkdir()
+    (failed / "FAILED").write_text("failed: secret scan\n")
+    with pytest.raises(SystemExit, match="failed"):
+        refuse_fa173b0_baseline(failed)
+    plain = tmp_path / "later"
+    plain.mkdir()
+    refuse_fa173b0_baseline(plain)

@@ -8,9 +8,10 @@ import pandas as pd
 
 
 def refuse_fa173b0_baseline(path: Path) -> None:
-    """The fa173b0 archive is not the keyed-hash baseline."""
-    if "fa173b0" in str(path):
-        raise SystemExit("per-cell diffs use the first keyed-hash rebuild, not the fa173b0 archive")
+    """Refuse fa173b0 and any archive marked failed."""
+    path = Path(path)
+    if "fa173b0" in str(path) or path.name.endswith("_failed") or (path / "FAILED").is_file():
+        raise SystemExit("per-cell diffs use a successful keyed-hash rebuild, not fa173b0 or a failed archive")
 
 
 def fate_diff(current: Path, baseline: Path) -> dict:
