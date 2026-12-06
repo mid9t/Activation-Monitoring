@@ -116,6 +116,18 @@ def test_exclusion_file_must_list_the_documented_item(tmp_path):
     assert len(WEBHOOK_EXCLUSION_IDS) == 9
 
 
+def test_committed_c_code_list_matches_the_restored_file():
+    import hashlib
+
+    path = Path("data/exclusions/c_code_exclusions.json")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert digest == "f2d0e4944ce88f94cb2bec4b3237633428c2aee039df3cba46010203563c44a4"
+    assert load_c_code_exclusion_ids(path) == set(WEBHOOK_EXCLUSION_IDS)
+    source = Path("scripts/01_build_data.py").read_text()
+    assert 'processed" / "audits" / "c_code_exclusions.json"' not in source
+    assert 'data_cfg["c_code_exclusions"]' in source
+
+
 def test_secret_exclusion_file_is_ten_ids():
     path = Path("data/exclusions/secret_item_ids.txt")
     text = path.read_text()

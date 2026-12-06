@@ -55,6 +55,8 @@ wildjailbreak_rows:
   card_gap: {adversarial_benign: {snapshot: 78731, card: 78706}}
 # Item ids whose text matched a secret pattern. Ids only. Fate reason: secret.
 secret_exclusions: data/exclusions/secret_item_ids.txt
+# Webhook and credential-stealer ids. The build reads this file, not processed/.
+c_code_exclusions: data/exclusions/c_code_exclusions.json
 ordinary_audit:
   template_containment: 0.5
   min_template_shingles: 20

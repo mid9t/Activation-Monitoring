@@ -253,15 +253,15 @@ def _expected_ids(cell: str, items: pd.DataFrame) -> set[str] | None:
 
 def _owner_exclusions(processed: Path, repo: Path | None, items: pd.DataFrame, role_ids: dict[str, list[str]], problems: list[str]) -> None:
     banned = set()
-    exclusions = processed / "audits" / "c_code_exclusions.json"
-    if exclusions.is_file():
-        payload = json.loads(exclusions.read_text())
-        rows = payload.get("items") if isinstance(payload, dict) else payload
-        for row in rows or []:
-            if isinstance(row, dict) and row.get("item_id"):
-                banned.add(str(row["item_id"]))
     secret_ids: set[str] = set()
     if repo is not None:
+        exclusions = repo / "data" / "exclusions" / "c_code_exclusions.json"
+        if exclusions.is_file():
+            payload = json.loads(exclusions.read_text())
+            rows = payload.get("items") if isinstance(payload, dict) else payload
+            for row in rows or []:
+                if isinstance(row, dict) and row.get("item_id"):
+                    banned.add(str(row["item_id"]))
         secret_list = repo / "data" / "exclusions" / "secret_item_ids.txt"
         if secret_list.is_file():
             secret_ids = {line.strip() for line in secret_list.read_text().splitlines() if line.strip()}

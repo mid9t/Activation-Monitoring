@@ -27,6 +27,7 @@ from amon.data.normalize import attach_strongreject_categories, require_one_role
 from amon.data.sources import archive_build, download_raw, load_source, require_wildjailbreak_counts
 from amon.io import write_json
 from amon.memo import write_draft
+from amon.guard import repo_root
 from amon.provenance import git_state, publish_manifest, require_clean_tree, sha256_file, write_manifest
 
 SOURCES = (
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     models = load_config("models.yaml")
     root = paths.data_root
     data_cfg["excluded_item_ids"] = sorted(
-        load_c_code_exclusion_ids(root / "processed" / "audits" / "c_code_exclusions.json")
+        load_c_code_exclusion_ids(repo_root() / data_cfg["c_code_exclusions"])
     )
     resume = ResumeStore(root)
     from transformers import AutoTokenizer
