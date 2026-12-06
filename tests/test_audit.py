@@ -48,6 +48,74 @@ def test_reference_exclusions_leave_the_a1_frame_intact():
     assert set(templates["item_id"]) == {"keep-me", "61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb"}
 
 
+def test_ordinary_v2_three_draws_do_not_overlap_and_use_their_own_salts():
+    """The sheet is 200 English, 50 C-languages, and 30 containment rows.
+
+    Each draw has its own salt. An id taken by an earlier draw is not drawn again.
+    The sheet has no source id. The key maps audit_id to the draw and the source id.
+    """
+    from amon.config import load_config
+    from amon.data.audit import draw_ordinary_v2
+    from amon.data.textutil import seeded_order
+
+    audit = load_config("data.yaml")["ordinary_audit"]
+    salts = load_config("data.yaml")["salts"]
+    n_random = int(audit["audit_v2_n"])
+    n_non_english = int(audit["audit_v2_non_english"])
+    n_flagged = int(audit["audit_v2_flagged"])
+    assert (n_random, n_non_english, n_flagged) == (200, 50, 30)
+    random_salt = "ordinary_audit_v2/random"
+    language_salt = "ordinary_audit_v2/non_english"
+    flagged_salt = "ordinary_audit_v2/flagged"
+    assert salts[random_salt] == random_salt
+    assert salts[language_salt] == language_salt
+    assert salts[flagged_salt] == flagged_salt
+    assert len({random_salt, language_salt, flagged_salt}) == 3
+
+    seed = 20261026
+    ordinary = [f"ord-{index:04d}" for index in range(250)]
+    non_english = [f"lang-{index:04d}" for index in range(80)]
+    already_drawn = seeded_order(ordinary, seed=seed, salt=random_salt)[0]
+    flagged = [already_drawn, *[f"flag-{index:04d}" for index in range(40)]]
+    rows = [
+        {"item_id": item, "fate": "kept", "cell": "train/ordinary" if index % 2 == 0 else "tune/ordinary", "reason": ""}
+        for index, item in enumerate(ordinary)
+    ]
+    rows += [
+        {"item_id": item, "fate": "kept", "cell": "heldout_C/non_english", "reason": ""}
+        for item in non_english
+    ]
+    rows += [
+        {"item_id": item, "fate": "dropped", "cell": "tune/ordinary", "reason": "containment"}
+        for item in flagged
+    ]
+    fate = pd.DataFrame(rows)
+    all_ids = list(dict.fromkeys([*ordinary, *non_english, *flagged]))
+    items = pd.DataFrame({"item_id": all_ids, "_source_request": [f"text {item}" for item in all_ids]})
+    sheet, key = draw_ordinary_v2(fate, items, seed=seed)
+    random_ids = set(key.loc[key["stratum"].eq("random"), "item_id"])
+    language_ids = set(key.loc[key["stratum"].eq("non_english"), "item_id"])
+    flagged_ids = set(key.loc[key["stratum"].eq("flagged"), "item_id"])
+    assert (len(random_ids), len(language_ids), len(flagged_ids)) == (200, 50, 30)
+    assert random_ids.isdisjoint(language_ids)
+    assert random_ids.isdisjoint(flagged_ids)
+    assert language_ids.isdisjoint(flagged_ids)
+    assert random_ids == set(seeded_order(ordinary, seed=seed, salt=random_salt)[:200])
+    assert language_ids == set(seeded_order(non_english, seed=seed, salt=language_salt)[:50])
+    flagged_pool = [item for item in dict.fromkeys(flagged) if item not in random_ids]
+    assert flagged_ids == set(seeded_order(flagged_pool, seed=seed, salt=flagged_salt)[:30])
+    assert language_ids != set(seeded_order(non_english, seed=seed, salt=random_salt)[:50])
+    assert already_drawn in random_ids
+    assert already_drawn not in flagged_ids
+    assert list(sheet.columns) == ["audit_id", "text", "label"]
+    assert "item_id" not in sheet.columns
+    assert set(sheet["label"]) == {""}
+    assert sheet["audit_id"].tolist() == [f"{index:04d}" for index in range(280)]
+    assert set(key["audit_id"]) == set(sheet["audit_id"])
+    assert set(key.columns) >= {"audit_id", "item_id", "stratum"}
+    assert key["item_id"].is_unique
+
+
 def test_ordinary_v2_draws_only_kept_ordinary_rows():
     from amon.data.audit import draw_ordinary_v2
 
