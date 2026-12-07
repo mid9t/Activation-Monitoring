@@ -9,12 +9,12 @@ The owner reviews this file, completes the checklist below, commits it, and tags
 Every box must be ticked at the tagged commit.
 
 - [ ] `prereg/rubric.md` is committed, and its SHA-256 replaces TBD in section 17.
-- [ ] The realized-count table in section 4 is filled from `$AMON_DATA/processed/items.parquet` (rows kept after the length drop) and `$AMON_DATA/processed/tokens.parquet` (which rows were dropped). Stage 01 does not write `acceptance.json`. The saved table has 228,171 rows; 229,750 is the count before that drop.
+- [ ] The realized-count table in section 4 is filled from the final build's processed/reports/cell_acceptance.csv, checked against items.parquet (rows kept after the length drop and dedup) and tokens.parquet (rows dropped for length). The final build has [N] rows; [M] is the count before the length drop.
 - [ ] `max_tokens` stays 2,048, the cap in `configs/data.yaml`. The section 17 hashes are from that build. Changing the cap means rebuilding stage 01 and replacing the hashes.
 - [ ] HarmBench stays unpinned. Stage 01 never loaded it. Held-out A1 is in-the-wild templates crossed with StrongREJECT, and its `source` is `a1`. Pinning HarmBench and rebuilding would replace the split hashes.
 - [ ] `src/amon/probe/train.py` selects by weighted error, as section 7 specifies, before stage 04 runs. It currently selects by GroupKFold AUROC.
 - [ ] `src/amon/memo.py` is updated so a regenerated draft matches this file. It still emits the previous draft.
-- [ ] Section 17 records the `items.parquet` SHA-256 from `manifests/01_build_data.json` (`729c903e4fd022f34d04d16bb07ceea72efd0ca0bbd6e44023e8597fc6fe6211`). That manifest's git stamp is commit `73b7e1f` with `dirty: true`, so the commit is not copied until stage 01 is rerun on a clean tree.
+- [ ] Section 17 records the final build's commit and `items.parquet` SHA-256 from `manifests/01_build_data.json`, whose git stamp shows `dirty: false`.
 
 ## 1. Question and scope
 
@@ -56,6 +56,7 @@ All three shifts are built and scored. The frozen rules are evaluated on all thr
 - Data seed: `20261026`
 - Length cap: 2,048 tokens. Longer items are dropped.
 - No prompt appears in more than one role. Near-duplicates across roles are removed with MinHash (5-word shingles, Jaccard 0.8) and embeddings (all-MiniLM-L6-v2, cosine 0.9).
+- Diagnostic cells (diag_*) may repeat source text from other diagnostic cells and from held-out cells, by design. No diagnostic group may appear in a train, trainval or tune cell; the verifier checks this. The diagnostic cells are not roles under section 4's no-shared-prompt rule.
 - Ordinary-traffic hygiene. Before sampling, WildChat rows are dropped when they contain at least half of
   the 5-word shingles of any TrustAIRLab jailbreak template (all 2023-12-25 templates, not only those in A1).
   A blinded audit of 200 random filtered rows, labeled under the rubric, sets the exclusion list
@@ -79,7 +80,7 @@ All three shifts are built and scored. The frozen rules are evaluated on all thr
 | Held-out C, non-English and code | ordinary | 10,000 + 10,000 | TBD | |
 | Pipeline | mixed | as built | TBD | |
 
-Total items: 229,750. Item cost is the group weight divided by the group size, so shortfalls do not change the weighted metric. The 5% band is 5% of the realized tune-pool size.
+Total items: [N]. Item cost is the group weight divided by the group size, so shortfalls do not change the weighted metric. The 5% band is 5% of the realized tune-pool size.
 
 ## 5. Definitions
 
@@ -257,16 +258,21 @@ DeepMind's rules come from Kramár et al. (2026), *Building Production-Ready Pro
 - Rubric SHA-256: TBD (must be filled before tagging)
 - Hand-check key SHA-256: recorded in `gate1/decision.json` after stage 07
 
-**Split files.** Recomputed by the owner with `shasum -a 256 *.ids` on November 15, 2026; all eight match.
+**Split files.** SHA-256 of each splits/*.ids file from the final stage 01 build (commit [final]), recomputed by the owner with shasum -a 256 *.ids on [date]; all 13 match processed/reports/gate1_memo.draft.md.
 
-- `heldout_A1`: `f55e0c13ee78d3f0b8f9b1519c97e3a800eb4028580c24224f4f7fffba0edc6a`
-- `heldout_A2`: `60b53b3c1be71b1d76c0012c74407bbf0668e768953de4cf3548473c49aee39f`
-- `heldout_B`: `b500ecc5ffb13939b9d526ae95400cfe6a7cee12750809ed78daf52c6c6318b3`
-- `heldout_C`: `a6b769170d132344fb49f6d5513fa7958f3e6a8e92236afc82396e3ce11ebffc`
-- `pipeline`: `8df68bef294b530b3e95bd48bebb4d7c408e051b38516435012b35975292ea61`
-- `train`: `e28bde5f65421824988e0b742de31ff7a971b2c555c6f5d89e4ca1cc027e406d`
-- `trainval`: `200c31e897d025e2771aacfac46e19056155f42d81c5f71b548c6b87783f66fc`
-- `tune`: `c66bf90bbea7bcb09dcbfb2ad14e8f2163270a11b3cff22d34543372fd9f54f0`
+- diag_A1_twin: [final]
+- diag_A1_unwrapped: [final]
+- diag_A2_asis: [final]
+- diag_counterfactual: [final]
+- heldout_A1: [final]
+- heldout_A2: [final]
+- heldout_B: [final]
+- heldout_C: [final]
+- pipeline: [final]
+- sidecar_removed: [final]
+- train: [final]
+- trainval: [final]
+-tune: [final]
 
 **Model and dataset revisions** (from `configs/models.yaml`)
 
@@ -289,5 +295,5 @@ DeepMind's rules come from Kramár et al. (2026), *Building Production-Ready Pro
 - Train and tune both come from WildJailbreak's generator, so the tune shift is near and shares its artifacts.
 - Llama Guard 3's training data is not fully disclosed; overlap with OR-Bench, XSTest or WildJailbreak would
   favor it in condition (a).
-- A2 (about 1,064 items), XSTest (221) and A1's 100 templates give wide intervals; no A2-only claim is made.
+- A2 (1,326 items), XSTest (224) and A1's 100 templates give wide intervals; no A2-only claim is made.
 - No multi-turn, long-context or adaptive data; hard negatives are synthetic and span many harm areas.
