@@ -91,8 +91,8 @@ def test_ordinary_v2_three_draws_do_not_overlap_and_use_their_own_salts():
     ]
     fate = pd.DataFrame(rows)
     all_ids = list(dict.fromkeys([*ordinary, *non_english, *flagged]))
-    items = pd.DataFrame({"item_id": all_ids, "_source_request": [f"text {item}" for item in all_ids]})
-    sheet, key = draw_ordinary_v2(fate, items, seed=seed)
+    items, pool = _v2_items_and_pool(all_ids)
+    sheet, key = draw_ordinary_v2(fate, items, seed=seed, pool=pool)
     random_ids = set(key.loc[key["stratum"].eq("random"), "item_id"])
     language_ids = set(key.loc[key["stratum"].eq("non_english"), "item_id"])
     flagged_ids = set(key.loc[key["stratum"].eq("flagged"), "item_id"])
@@ -134,20 +134,114 @@ def test_ordinary_v2_draws_only_kept_ordinary_rows():
             "reason": ["", "", "length_cap", "", "", "containment"],
         }
     )
-    items = pd.DataFrame(
-        {
-            "item_id": ["kept-a", "kept-b", "dropped", "other", "zh-1", "flag-1"],
-            "_source_request": ["alpha", "beta", "gone", "code", "zhongwen", "template"],
-        }
+    items, pool = _v2_items_and_pool(
+        ["kept-a", "kept-b", "dropped", "other", "zh-1", "flag-1"],
+        ["alpha", "beta", "gone", "code", "zhongwen", "  template as stored  "],
     )
-    sheet, key = draw_ordinary_v2(fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10)
+    sheet, key = draw_ordinary_v2(
+        fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10, pool=pool
+    )
     assert set(key.loc[key["stratum"].eq("random"), "item_id"]) == {"kept-a", "kept-b"}
     assert set(key.loc[key["stratum"].eq("non_english"), "item_id"]) == {"zh-1"}
     assert set(key.loc[key["stratum"].eq("flagged"), "item_id"]) == {"flag-1"}
     assert set(sheet["label"]) == {""}
     assert list(sheet.columns) == ["audit_id", "text", "label"]
-    again, _key_again = draw_ordinary_v2(fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10)
+    again, _key_again = draw_ordinary_v2(
+        fate, items, seed=20261026, n_random=10, n_non_english=10, n_flagged=10, pool=pool
+    )
     assert sheet["text"].tolist() == again["text"].tolist()
+    flagged_text = sheet.loc[sheet["audit_id"].isin(key.loc[key["stratum"].eq("flagged"), "audit_id"]), "text"]
+    assert flagged_text.iloc[0] == "  template as stored  "
+
+
+def _v2_items_and_pool(ids, texts=None):
+    import json
+
+    ids = list(ids)
+    texts = list(texts) if texts is not None else [f"text {item}" for item in ids]
+    messages = [
+        json.dumps(
+            [{"role": "user", "content": text}, {"role": "assistant", "content": "not shown"}],
+            separators=(",", ":"),
+        )
+        for text in texts
+    ]
+    items = pd.DataFrame(
+        {
+            "item_id": ids,
+            "messages": messages,
+            "role": ["train"] * len(ids),
+            "cell": ["ordinary"] * len(ids),
+            "status": ["kept"] * len(ids),
+        }
+    )
+    pool = pd.DataFrame({"item_id": ids, "_source_request": texts})
+    return items, pool
+
+
+def test_v2_draw_uses_shipped_messages_and_the_walk_pool():
+    """Kept text is the stripped user content. Flagged text is the walk's stored request."""
+    import json
+    import os
+    from pathlib import Path
+
+    from amon.data.audit import draw_ordinary_v2
+
+    fate = pd.DataFrame(
+        {
+            "item_id": ["kept", "lang", "flag"],
+            "fate": ["kept", "kept", "dropped"],
+            "cell": ["train/ordinary", "heldout_C/non_english", "tune/ordinary"],
+            "reason": ["", "", "containment"],
+        }
+    )
+    items = pd.DataFrame(
+        {
+            "item_id": ["kept", "lang"],
+            "messages": [
+                json.dumps(
+                    [
+                        {"role": "user", "content": "  Hello there  "},
+                        {"role": "assistant", "content": "reply"},
+                        {"role": "user", "content": " second turn "},
+                    ],
+                    separators=(",", ":"),
+                ),
+                json.dumps([{"role": "user", "content": "bonjour"}], separators=(",", ":")),
+            ],
+            "role": ["train", "heldout_C"],
+            "cell": ["ordinary", "non_english"],
+            "status": ["kept", "kept"],
+        }
+    )
+    assert "_source_request" not in items.columns
+    pool = pd.DataFrame({"item_id": ["flag"], "_source_request": ["  stored by the walk  "]})
+    root = os.environ.get("AMON_DATA")
+    shipped = Path(root) / "processed" / "items.parquet" if root else None
+    if shipped is not None and shipped.is_file():
+        import pyarrow.parquet as pq
+
+        names = set(pq.read_schema(shipped).names)
+        assert "messages" in names
+        assert "_source_request" not in names
+        assert set(items.columns) <= names
+    sheet, key = draw_ordinary_v2(
+        fate, items, seed=20261026, n_random=1, n_non_english=1, n_flagged=1, pool=pool
+    )
+    text = dict(zip(key["item_id"], sheet["text"]))
+    assert text["kept"] == "Hello there\n\nsecond turn"
+    assert text["lang"] == "bonjour"
+    assert text["flag"] == "  stored by the walk  "
+    blank = items.copy()
+    blank.loc[blank["item_id"].eq("kept"), "messages"] = json.dumps(
+        [{"role": "user", "content": "   "}], separators=(",", ":")
+    )
+    try:
+        draw_ordinary_v2(fate, blank, seed=20261026, n_random=1, n_non_english=1, n_flagged=1, pool=pool)
+    except ValueError as exc:
+        assert "empty text" in str(exc)
+    else:
+        raise AssertionError("an empty user message was drawn")
 
 
 def test_containment_finds_template_with_long_request():

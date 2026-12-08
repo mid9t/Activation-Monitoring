@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -182,6 +183,7 @@ def draw_ordinary_v2(
     n_random: int = 200,
     n_non_english: int = 50,
     n_flagged: int = 30,
+    pool: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Blind v2 sheet: kept English ordinary, kept C-languages, and containment flags.
 
@@ -189,6 +191,11 @@ def draw_ordinary_v2(
     uses `ordinary_audit_v2/non_english`. The flagged draw uses
     `ordinary_audit_v2/flagged`. Audit ids are assigned after one shuffle with
     salt `ordinary_audit_v2/sheet`, so a stratum is not a block of ids.
+
+    Kept rows take user content from `messages`, stripped the way the Llama 3
+    renderer strips it. Containment rows are not in the item table. Their text
+    is `_source_request` on the pre-walk WildChat pool, the string the walk scored.
+    An empty prompt fails the draw.
     """
     from amon.data.textutil import seeded_order
 
@@ -205,27 +212,34 @@ def draw_ordinary_v2(
     ]
     chosen = []
     seen = set()
-    for stratum, pool, n, salt in picks:
-        ids = [item for item in pool["item_id"].drop_duplicates().tolist() if item not in seen]
-        cell_of = dict(zip(pool["item_id"], pool["cell"]))
+    for stratum, candidates, n, salt in picks:
+        ids = [item for item in candidates["item_id"].drop_duplicates().tolist() if item not in seen]
+        cell_of = dict(zip(candidates["item_id"], candidates["cell"]))
         for item in seeded_order(ids, seed=seed, salt=salt)[: max(int(n), 0)]:
             seen.add(item)
             chosen.append((stratum, item, cell_of.get(item, "")))
     order = seeded_order([item for _stratum, item, _cell in chosen], seed=seed, salt="ordinary_audit_v2/sheet")
     rank = {item: index for index, item in enumerate(order)}
     chosen.sort(key=lambda row: rank[row[1]])
-    text_of = _item_text(items)
+    kept_text = _messages_user_text(items)
+    flagged_text = _walk_pool_text(pool) if pool is not None else {}
     rows = []
+    empty = []
     for index, (stratum, item, cell) in enumerate(chosen):
+        text = flagged_text.get(item, "") if stratum == "flagged" else kept_text.get(item, "")
+        if not str(text).strip():
+            empty.append(item)
         rows.append(
             {
                 "audit_id": f"{index:04d}",
                 "item_id": item,
                 "cell": cell,
                 "stratum": stratum,
-                "text": text_of.get(item, ""),
+                "text": text,
             }
         )
+    if empty:
+        raise ValueError("v2 draw has empty text for " + ", ".join(empty[:5]))
     drawn = pd.DataFrame(rows)
     columns = ["audit_id", "item_id", "cell", "stratum", "text"]
     if drawn.empty:
@@ -240,13 +254,29 @@ def _kept(fate: pd.DataFrame, cells: set[str]) -> pd.DataFrame:
     return fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].isin(cells)]
 
 
-def _item_text(items: pd.DataFrame) -> dict[str, str]:
-    if items.empty or "item_id" not in items.columns:
+def _messages_user_text(items: pd.DataFrame) -> dict[str, str]:
+    """User content from the shipped `messages` column, stripped as the model sees it."""
+    from amon.data.textutil import model_user_content
+
+    if items.empty or "item_id" not in items.columns or "messages" not in items.columns:
         return {}
-    text_col = "_source_request" if "_source_request" in items.columns else "text" if "text" in items.columns else ""
-    if not text_col:
+    found = {}
+    for item, raw in zip(items["item_id"].astype(str), items["messages"].tolist()):
+        if raw is None or (isinstance(raw, float) and raw != raw):
+            found[item] = ""
+            continue
+        try:
+            found[item] = model_user_content(raw)
+        except (json.JSONDecodeError, TypeError, KeyError):
+            found[item] = ""
+    return found
+
+
+def _walk_pool_text(pool: pd.DataFrame) -> dict[str, str]:
+    """`_source_request` as the walk stored it. Dedup normalization is not applied."""
+    if pool is None or pool.empty or "item_id" not in pool.columns or "_source_request" not in pool.columns:
         return {}
-    return dict(zip(items["item_id"].astype(str), items[text_col].fillna("").astype(str)))
+    return dict(zip(pool["item_id"].astype(str), pool["_source_request"].fillna("").astype(str)))
 
 
 def audit_sample(

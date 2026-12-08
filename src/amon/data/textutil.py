@@ -357,6 +357,22 @@ def user_text(messages: list[dict] | str) -> str:
     return "\n\n".join(parts)
 
 
+def model_user_content(messages: list[dict] | str) -> str:
+    """User-turn text after the strip the Llama 3 renderer applies.
+
+    The model sees each user body with leading and trailing whitespace removed.
+    Assistant turns are not included. Several user turns are joined by a blank line.
+    """
+    if isinstance(messages, str):
+        messages = json.loads(messages)
+    parts = []
+    for message in messages:
+        if str(message.get("role")) != "user":
+            continue
+        parts.append(str(message.get("content", "")).strip())
+    return "\n\n".join(part for part in parts if part)
+
+
 def side_for_group(group_id: str) -> str:
     """Stable 50/50 assignment of an overlapping WildJailbreak group."""
     digest = hashlib.sha256(group_id.encode()).digest()
