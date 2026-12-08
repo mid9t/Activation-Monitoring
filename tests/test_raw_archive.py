@@ -22,6 +22,31 @@ def test_sha256_manifest_lists_nested_checksum_files(tmp_path):
     assert len(listed) == 2
 
 
+def test_sha256_manifest_skips_finder_metadata(tmp_path):
+    (tmp_path / ".DS_Store").write_bytes(b"finder")
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / ".DS_Store").write_bytes(b"finder")
+    (tmp_path / "items.parquet").write_bytes(b"data")
+
+    listed = [line.split("  ", 1)[1] for line in sha256_manifest_lines(tmp_path)]
+
+    assert listed == ["items.parquet"]
+
+
+def test_archive_build_skips_finder_metadata(tmp_path):
+    source = tmp_path / "processed"
+    source.mkdir()
+    (source / ".DS_Store").write_bytes(b"finder")
+    (source / "items.parquet").write_bytes(b"rows")
+
+    dest = tmp_path / "processed_archive" / "builds" / "abc_20261205T000000Z"
+    archive_build(source, dest)
+
+    assert not (dest / ".DS_Store").exists()
+    names = [line.split("  ", 1)[1] for line in (dest / "sha256.txt").read_text().splitlines()]
+    assert names == ["items.parquet"]
+
+
 def test_sha256_manifest_skips_pycache(tmp_path):
     cache = tmp_path / "audits" / "phase1" / "__pycache__"
     cache.mkdir(parents=True)

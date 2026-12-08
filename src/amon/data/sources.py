@@ -192,8 +192,8 @@ def _harmbench(spec: dict) -> pd.DataFrame:
 
 
 def _archive_rel_skipped(rel: Path) -> bool:
-    """The manifest file itself, and Python bytecode caches, are not build outputs."""
-    if rel == Path("sha256.txt"):
+    """The manifest file itself, Finder metadata, and bytecode caches are not build outputs."""
+    if rel == Path("sha256.txt") or rel.name == ".DS_Store":
         return True
     return "__pycache__" in rel.parts
 
@@ -232,7 +232,7 @@ def archive_build(source: Path, dest: Path) -> Path:
     dest.mkdir(parents=True)
     for path in sorted(item for item in source.rglob("*") if item.is_file()):
         rel = path.relative_to(source)
-        if "__pycache__" in rel.parts or rel == Path("sha256.txt"):
+        if _archive_rel_skipped(rel):
             continue
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
