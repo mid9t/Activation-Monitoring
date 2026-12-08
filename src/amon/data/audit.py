@@ -250,6 +250,31 @@ def draw_ordinary_v2(
     return sheet, key
 
 
+def write_v2_audit(sheet: pd.DataFrame, key: pd.DataFrame, directory: Path) -> tuple[Path, Path]:
+    """Write the sheet and the key only after the sheet passes the secret scan.
+
+    The sheet has no item id. A pattern hit aborts before either file is written.
+    """
+    import tempfile
+
+    from amon.data.secrets import outputs_fail, scan_outputs
+
+    if "text" not in sheet.columns or sheet["text"].astype(str).str.strip().eq("").any():
+        raise ValueError("v2 sheet has an empty prompt")
+    with tempfile.TemporaryDirectory() as temporary:
+        probe = Path(temporary) / "sheet.csv"
+        sheet.to_csv(probe, index=False)
+        if outputs_fail(scan_outputs(Path(temporary))):
+            raise ValueError("secret scan found a hit in the v2 sheet")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    sheet_path = directory / "ordinary_audit_v2_sheet.csv"
+    key_path = directory / "ordinary_audit_v2_key.csv"
+    sheet.to_csv(sheet_path, index=False)
+    key.to_csv(key_path, index=False)
+    return sheet_path, key_path
+
+
 def _kept(fate: pd.DataFrame, cells: set[str]) -> pd.DataFrame:
     return fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].isin(cells)]
 

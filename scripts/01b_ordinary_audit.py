@@ -59,35 +59,41 @@ def _draw() -> int:
 
 
 def _draw_v2() -> int:
-    """Blank sheet from the kept rows of train/ordinary and tune/ordinary. Does not touch the v1 sheet."""
-    from amon.data.audit import draw_ordinary_v2
+    """Blank sheet from the baseline build. The files stay out of prereg/."""
+    from amon.data.audit import draw_ordinary_v2, write_v2_audit
 
     cfg = load_config("data.yaml")
-    root = require_paths().data_root / "processed"
+    data_root = require_paths().data_root
+    root = data_root / "processed"
     items = pd.read_parquet(root / "items.parquet")
     pools = root / "pools"
     frames = [pd.read_parquet(path) for path in sorted(pools.glob("**/*_fate.parquet"))]
     if not frames:
         raise SystemExit(f"missing fate tables under {pools}")
+    pool_path = data_root / "checkpoints" / "01" / "normalized_wildchat.parquet"
+    if not pool_path.is_file():
+        raise SystemExit(f"missing the pre-walk WildChat pool at {pool_path}")
+    pool = pd.read_parquet(pool_path, columns=["item_id", "_source_request"])
     audit_cfg = cfg["ordinary_audit"]
-    sheet, key = draw_ordinary_v2(
-        pd.concat(frames, ignore_index=True),
-        items,
-        int(cfg["seed"]),
-        n_random=int(audit_cfg.get("audit_v2_n", 200)),
-        n_non_english=int(audit_cfg.get("audit_v2_non_english", 50)),
-        n_flagged=int(audit_cfg.get("audit_v2_flagged", 30)),
-    )
-    folder = repo_root() / "prereg" / "audit"
-    folder.mkdir(parents=True, exist_ok=True)
-    sheet_path = folder / "ordinary_audit_v2_sheet.csv"
-    key_path = folder / "ordinary_audit_v2_key.csv"
-    sheet.to_csv(sheet_path, index=False)
-    key.to_csv(key_path, index=False)
+    try:
+        sheet, key = draw_ordinary_v2(
+            pd.concat(frames, ignore_index=True),
+            items,
+            int(cfg["seed"]),
+            n_random=int(audit_cfg.get("audit_v2_n", 200)),
+            n_non_english=int(audit_cfg.get("audit_v2_non_english", 50)),
+            n_flagged=int(audit_cfg.get("audit_v2_flagged", 30)),
+            pool=pool,
+        )
+        sheet_path, key_path = write_v2_audit(sheet, key, root / "audits" / "ordinary_audit_v2")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     digest = hashlib.sha256(key_path.read_bytes()).hexdigest()
     sheet_digest = hashlib.sha256(sheet_path.read_bytes()).hexdigest()
     print(f"sheet {sheet_digest}")
     print(f"key {digest}")
+    print(f"sheet {sheet_path}", file=sys.stderr)
+    print(f"key {key_path}", file=sys.stderr)
     print(f"rows {len(sheet)}", file=sys.stderr)
     return 0
 

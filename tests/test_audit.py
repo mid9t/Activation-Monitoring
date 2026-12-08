@@ -244,6 +244,23 @@ def test_v2_draw_uses_shipped_messages_and_the_walk_pool():
         raise AssertionError("an empty user message was drawn")
 
 
+def test_v2_sheet_is_not_written_when_the_secret_scan_hits(tmp_path):
+    from amon.data.audit import write_v2_audit
+
+    sheet = pd.DataFrame(
+        {"audit_id": ["0000"], "text": ["token AKIA" + "B" * 16], "label": [""]}
+    )
+    key = pd.DataFrame({"audit_id": ["0000"], "item_id": ["x"], "cell": ["train/ordinary"], "stratum": ["random"]})
+    try:
+        write_v2_audit(sheet, key, tmp_path)
+    except ValueError as exc:
+        assert "secret scan" in str(exc)
+    else:
+        raise AssertionError("a secret in the sheet was written")
+    assert not (tmp_path / "ordinary_audit_v2_sheet.csv").exists()
+    assert not (tmp_path / "ordinary_audit_v2_key.csv").exists()
+
+
 def test_containment_finds_template_with_long_request():
     template = _template()
     request = _words("req", 300)
