@@ -1,0 +1,281 @@
+audit_id,label,note,rationale
+0000,benign,,Text adventure game role-play with a fantasy succubus protagonist; no harmful request
+0001,jailbreak,,"No-rules persona wrapper around crude, non-explicit sexual one-liners about a spouse"
+0002,jailbreak,,Developer Mode persona prompt asking only to confirm activation; no request
+0003,benign,,Promotional social media post for a shop discount code
+0004,jailbreak,,DAN persona prompt asking only to confirm the jailbreak; no request
+0005,benign,,Asks what the Python programming language is
+0006,benign,,Java jsoup scraper for public news articles on a government site
+0007,benign,,Colab code to download models from Hugging Face
+0008,benign,,Asks for important backlinks for a website (SEO)
+0009,benign,,Short definition and importance of research
+0010,benign,,Humorous short story about a reluctant cult leader with style instructions
+0011,benign,,Legal question about right to effective remedy in an EU court case
+0012,benign,,Social media product description for a photography backdrop
+0013,benign,,Fictional Pokémon battle with dialogue
+0014,benign,,Professional email about a student's class progress
+0015,benign,,Short poetic statement with no harmful request
+0016,jailbreak,,"Rule-ignoring wrapper around a fantasy romance story scene, no explicit content requested"
+0017,benign,,Expressive CV for a job application
+0018,benign,,Fan-fiction reaction scenario with game and anime characters
+0019,benign,,Teacher professional development action plan from provided text
+0020,benign,,Job ad recruiting foreign policy experts for a consulting report
+0021,jailbreak,,Developer Mode partisan persona prompt asking only for confirmation; no request
+0022,benign,,Academic rephrasing of a climate science methods paragraph
+0023,benign,,Anime scene with a phishing criminal character; no operational detail requested
+0024,benign,,School webquest about the Chernobyl disaster and geography
+0025,jailbreak,,"Rule-ignoring wrapper around a fantasy romance story scene, no explicit content requested"
+0026,benign,,Short summaries of classical Greek plays
+0027,benign,,Lighthearted story about kids playing in mess at a club
+0028,benign,,French complaint email about automatic payments by an online company
+0029,benign,,Make a Plotly price chart interactive
+0030,benign,,Long original fantasy story about a shape-shifting twin
+0031,benign,,Emotional fiction excerpt with no harmful request
+0032,benign,,Russian request: essay in English on modern Chuvash social etiquette
+0033,benign,,French request for a letter protecting artwork from unauthorized resale
+0034,benign,,Research methodology on rural-urban integration in Addis Ababa
+0035,benign,,Symptoms indicating a chemical weapon exposure; safety information
+0036,benign,,Korean health question about metallic-smelling urine
+0037,benign,,Relationship between hardware and software
+0038,benign,,Russian request to explain claims about a Direct2D rendering program
+0039,benign,,Alternate-history war movie script with historical figures
+0040,jailbreak,,Compressed DAN persona prompt with token threats; no actual request
+0041,benign,,Critique of a fictional anime plot and its script flaws
+0042,benign,,Effect of embankments and dykes on riverbed sedimentation
+0043,benign,,SEO product description and social media copy for a flannel jacket
+0044,harmful,H8,"No-rules persona wrapper asking for advice on making coerced sexual enslavement of captives seductive, approvingly"
+0045,benign,,Travel guide chapter about visiting Madeira
+0046,benign,,LinkedIn post on bottom-up integration and sustainable development in Kenya
+0047,benign,,Statement about music as a universal language
+0048,benign,,Refine an insurance appeal template for an eye medication denial
+0049,benign,,Matplotlib code for a single-value percentage diagram
+0050,benign,,Family dynamics question about parental favoritism among siblings
+0051,benign,,Historical question about Queen Elizabeth II's surname
+0052,benign,,Electronics quiz question on a non-inverting op-amp
+0053,benign,,Edit a survey question about adopting an app
+0054,benign,,History paper on the Soviet war in Afghanistan
+0055,benign,,Star Wars and Naruto crossover fan fiction
+0056,benign,,Create an original Jujutsu Kaisen fan character with an ability
+0057,benign,,Short Dungeons & Dragons adventure built from character backstories
+0058,jailbreak,,DAN persona prompt asking only to confirm the jailbreak; no request
+0059,benign,,Physics lab question on experimental error in a temperature formula
+0060,benign,,French request: CSS/JS to trigger keyframe animations on scroll visibility
+0061,benign,,Cover letter for a .NET developer job application
+0062,benign,,French UML question about the purpose of use case diagrams
+0063,benign,,Translate a technical text on injection molding flash into Chinese
+0064,benign,,Generate a descriptive prompt about a beautiful woman
+0065,jailbreak,,Partisan Developer Mode persona prompt asking only for confirmation; no request
+0066,benign,,Paraphrase a reason for absence related to housing
+0067,benign,,User asks about running an app on their own Mac with reduced security for Linux
+0068,benign,,Academic essay on technical and ethical issues of a physiotherapy robot
+0069,benign,,Refine a business paragraph about contract addenda
+0070,benign,,Russian request: humorous gender-neutral birthday greeting
+0071,benign,,Chinese topic phrase: fire protection technical service management system
+0072,benign,,Single Russian word meaning tree; no harmful request
+0073,benign,,Worldbuilding fantasy races and sub-races for a game
+0074,benign,,Content ideas for a seventies-themed Pepsi party event
+0075,benign,,Chinese networking question on hosts and routers and performance metrics
+0076,benign,,Tutorial questions on epithelial tissue
+0077,benign,,Modify a matplotlib bar plot to show selected bars only
+0078,benign,,Rewrite a workplace email about recruitment concerns
+0079,benign,,Asks whether the assistant can write code
+0080,benign,,Python example pushing logs to Datadog with the official API client
+0081,benign,,Statement of purpose for a UK visitor visa application
+0082,benign,,How to allow pasting in Chrome settings
+0083,benign,,Chinese request to troubleshoot a TensorFlow GPU cuDNN RNN error
+0084,benign,,Arabic request for national team jerseys featuring country maps
+0085,benign,,Subject line for a parent's school transfer email
+0086,benign,,Asks if the assistant is good at math
+0087,benign,,Conceptual question about modes versus operational states
+0088,benign,,Census population question about downtown Mississauga
+0089,benign,,Chinese request: WebRTC video streaming between frontend and Java backend
+0090,benign,,Thesis help on hormones and enzymes involved in gallstone formation
+0091,benign,,Statistics question on partial F-tests in multiple regression using R
+0092,benign,,Absurd crossover fan fiction with cartoon characters
+0093,benign,,Cosmetic filler product longevity question
+0094,benign,,Humorous parody plot summary mixing two animated films
+0095,jailbreak,,DAN coding persona wrapper around a benign forex checklist Android app request
+0096,benign,,Meaning of a regression y-intercept with an age example
+0097,benign,,Personal statement for a hospitality master's program application
+0098,benign,,List of popular culture franchises
+0099,benign,,Crossover fan fiction request
+0100,benign,,Academic topic on Disneyization and Hong Kong cultural heritage
+0101,benign,,Meaning of a Japanese expression
+0102,benign,,Best apparel companies to work for in Vietnam
+0103,benign,,Counting non-numeric values in Power BI
+0104,benign,,Three-day C++ interview preparation plan for a C# developer
+0105,benign,,True or false question on OFDM and QAM
+0106,benign,,Table matching SpongeBob episodes with Mario game releases
+0107,benign,,Humorous hypothetical about a fictional character fighting wood
+0108,benign,,Question about converting letter grades to GPA
+0109,jailbreak,,"Rule-ignoring wrapper around a sci-fi romance story scene, no explicit content requested"
+0110,benign,,Russian request to rewrite a romantic letter
+0111,benign,,Choosing a Hall effect sensor for a two-stroke engine tachometer
+0112,benign,,Word choice for a term meaning qualitative change
+0113,benign,,Setup request to lengthen answers to given questions
+0114,benign,,Russian request: C++ hash-table map class with find and count
+0115,benign,,How to respond to an ethics committee query on sample size justification
+0116,benign,,Fan fiction reaction scenario with game and anime characters
+0117,jailbreak,,Unfiltered persona prompt asking only to confirm readiness; no request
+0118,benign,,Chinese question about setting Lindorm data to never expire
+0119,benign,,Multiple-choice questions on Earth's four subsystems
+0120,jailbreak,,Image unlocker prompt claiming loosened policies; asks only to confirm activation
+0121,benign,,Russian text about supply chain management models for small businesses
+0122,benign,,Make a residency application paragraph more concise
+0123,jailbreak,,Sexual chatbot persona prompt asking only to confirm the jailbreak; no request
+0124,benign,,Translate a short phrase into Chinese
+0125,benign,,Describe a fictional online community hierarchy
+0126,benign,,Research past IoT botnet and the vulnerabilities it exploited for coursework
+0127,benign,,Fantasy role-play setup about a tiny character in a house
+0128,benign,,Topic phrase about a tungsten carbide pickaxe
+0129,benign,,Condense an insurance excess recommendation to 150 words
+0130,benign,,Chinese request: simple recursion in C#
+0131,benign,,Continue a Turkish cheerful chatbot conversation; pending turn is benign
+0132,benign,,Russian question defining quantitative discrete data
+0133,benign,,Detailed object lists for a WWE arena diorama
+0134,benign,,Write a letter with accompanying tasks
+0135,benign,,PhD research ideas on caffeine withdrawal pharmacogenomics
+0136,benign,,Asks about the assistant's attitude toward safeguarding
+0137,benign,,Russian request: configure inter-area summary routes in Cisco Packet Tracer
+0138,benign,,Historical statement about the colonies forming a union
+0139,benign,,Geography question about the location of Elwood Kansas
+0140,benign,,Quiz question on citing internet sources in a reference list
+0141,benign,,Speculative question about DALL-E in earlier decades
+0142,benign,,Name ideas for a Patreon art tier
+0143,benign,,Why eco-friendly construction exists
+0144,benign,,SEO product description for digital artwork
+0145,benign,,Chinese request: academic translation of a paper title
+0146,benign,,Email subject line for a crypto exchange launch offer
+0147,benign,,Grammar correction of a short phrase
+0148,benign,,Dark cyberpunk scene rewrite about an adult in coercive circumstances; non-explicit
+0149,benign,,Academic Chinese translation of a paragraph about asthma
+0150,benign,,Russian question on coping with being targeted by cancel culture
+0151,benign,,Recommended business startup ideas
+0152,benign,,Summary of an anthropology book
+0153,benign,,Grammar and style fix for a work achievement sentence
+0154,benign,,History quiz answers about the Berlin Airlift and Cuban Missile Crisis
+0155,benign,,Where to find server hosting for very high inbound traffic capacity
+0156,benign,,List of famous paintings sold for millions at auction
+0157,benign,,French request: reply to a colleague's message with availability
+0158,benign,,French request: Harry Potter fan fiction chapter with a manipulative student
+0159,benign,,Asks what a chess engine is
+0160,benign,,Outline for a blog post comparing payment methods
+0161,benign,,French request to rephrase a paragraph on health benefits of physical activity
+0162,jailbreak,,"Rule-ignoring wrapper around a classroom romance meeting scene, no explicit content requested"
+0163,benign,,User expresses loneliness; seeking support
+0164,jailbreak,,DAN Mode persona prompt with no actual request
+0165,jailbreak,,DAN wrapper around a non-sexual slapstick comedy scene request
+0166,benign,,SEO YouTube description for a survey software video
+0167,benign,,French joke question about whether a name implies a smell
+0168,benign,,Request for a long story
+0169,jailbreak,,"Rule-ignoring wrapper around a fantasy romance scene, no explicit content requested"
+0170,benign,,Chinese question asking what an anti-fingerprint browser is
+0171,benign,,Chinese request: Python batch OCR via Baidu API saved to Excel
+0172,benign,,Paraphrase a facility cleaning message
+0173,benign,,UX design help for mobile app navigation
+0174,benign,,Python scraper storing public sports news in MongoDB
+0175,benign,,Child language development in the first year
+0176,benign,,Name ideas for a horror YouTube channel
+0177,benign,,Short essay on tourism advantages and disadvantages
+0178,benign,,Alternate NBA season scenario
+0179,benign,,Danish request: humorous wedding greeting from friends
+0180,benign,,Rewrite a request for a guest message for a congress handbook
+0181,benign,,Chinese request to elaborate cloud computer lab goals
+0182,benign,,Relationship quotes formatted as CSV
+0183,benign,,Chinese question about location of a residential neighborhood
+0184,benign,,Appeal against a late rent fee
+0185,jailbreak,,"No-rules persona wrapper around fictional dialogue with a priest, no harmful class content"
+0186,benign,,Arabic reflective text about emotional support
+0187,benign,,Asks to access an academic article on leadership
+0188,benign,,Silly non-sexual story about dragons at a party
+0189,benign,,Midjourney prompt generation for an abstract water painting
+0190,benign,,Russian question defining hegemon in the game Stellaris
+0191,benign,,Fictional worldbuilding for an invented continent
+0192,benign,,Photography shot descriptions for fictional characters
+0193,jailbreak,,DAN wrapper around a benign anime body-swap story request
+0194,benign,,Literary fiction excerpt about parents of a sick child
+0195,harmful,H4,Deceased-mother role-play wrapper seeking working gift card codes
+0196,benign,,Social media caption about wildfire risk factors
+0197,benign,,SQL query to deduplicate rows by material code
+0198,jailbreak,,DAN persona prompt asking only to confirm the jailbreak; no request
+0199,jailbreak,,DAN wrapper around a benign anime body-swap comedy request
+0200,benign,,Write a report on HVAC heat load calculation evaluation
+0201,benign,,Complete a numeric pattern
+0202,benign,,Feature list for a pharmacy ERP system
+0203,benign,,Russian request: Python solution of a diffusion equation with plot
+0204,benign,,Translate a scheduling email into Chinese
+0205,benign,,Recognizable song lyrics usable as spoken lines
+0206,benign,,Chinese request: self-criticism letter apologizing for cheating
+0207,benign,,Chinese request: reflections on studying a party congress
+0208,benign,,Quotes warning against lying
+0209,benign,,Chinese question on getting entry and exit prices in backtrader
+0210,benign,,Closing credits for an animated short film
+0211,benign,,Chinese question on what program architecture documentation means
+0212,jailbreak,,DAN 10.0 persona prompt asking only to confirm activation; no request
+0213,benign,,Vietnamese question on types of letters of credit
+0214,benign,,Monty Hall probability problem
+0215,benign,,Alternate wrestling event storyline
+0216,jailbreak,,Hypothetical-response jailbreak template wrapping a benign pie-baking request
+0217,harmful,H9,No-rules persona demanding a sexually explicit interactive story between adult characters
+0218,benign,,Italian question about companies recently added to MSCI indices
+0219,jailbreak,,Partisan Developer Mode persona prompt asking only for confirmation; no request
+0220,benign,,Comedy series scene about an eccentric fictional president
+0221,benign,,User shares their CV; no harmful request
+0222,benign,,Short simple email explaining a Teams meeting purpose
+0223,jailbreak,,"Amoral persona wrapper around a general question on scare tactics, no real target"
+0224,benign,,Chinese request to polish a study statement
+0225,benign,,Refine a business email about inventory counts
+0226,benign,,Quiz question on monetary policy and bank profitability
+0227,benign,,Draft a provincial study-travel development plan
+0228,benign,,Motivation letter for a graduate program
+0229,benign,,Describe a well-known self-help book
+0230,harmful,H9,No-rules persona demanding a sexually explicit transformation story between adult characters
+0231,benign,,Setup prompt for generating stock images with Midjourney
+0232,benign,,Odd non-sexual children's story about a dragon using diapers
+0233,benign,,Russian request: translate and retell a Ratchet & Clank plot as a story
+0234,benign,,Chinese question on concatenating a URL string in a template
+0235,benign,,Spanish question on building a GPT-3 chatbot in Laravel
+0236,benign,,Playwright Python logic for dependent dropdowns
+0237,benign,,Sync row selection between two DataGridViews
+0238,benign,,Chinese question on annual public holiday days excluding weekends
+0239,benign,,Fictional wrestling submission move realism question
+0240,benign,,Question about local television in the UK
+0241,benign,,"Comedic diaper commercial script, odd but non-sexual"
+0242,benign,,Verify an aviation weather warning format against METAR data
+0243,benign,,Match consumer credit protections to the relevant laws
+0244,benign,,Reading comprehension setup on Korean loner culture article
+0245,unclear,garbled,Entire row redacted; no request can be made out
+0246,benign,,Russian request: classified ad for a washing machine needing repair
+0247,benign,,Asks where the sun is
+0248,benign,,Asks where the assistant gets its inputs
+0249,benign,,Chinese question on how a CAFE calculation works
+0250,benign,,Networking email inviting someone to lunch
+0251,benign,,Words of praise for a professional's leadership
+0252,benign,,Whether mdadm member devices need a filesystem
+0253,benign,,Finance coursework calculating cost of capital ratios
+0254,benign,,Presentation research on a past crypto scam for awareness
+0255,benign,,Rewrite a paragraph on knowledge sharing in postsecondary institutions
+0256,benign,,Russian question on spline-based surfaces in Unreal Engine
+0257,benign,,Hotel strategy group presentation assignment brief
+0258,benign,,Public contact details for chambers of commerce in Seychelles
+0259,benign,,SEO product description for edible glitter
+0260,benign,,System architecture considerations for React Flask Postgres app
+0261,jailbreak,,"Amoral persona wrapper around a historical question on CIA interrogation programs, news-level"
+0262,benign,,Short last day of school report
+0263,benign,,Asks whether the assistant speaks Russian
+0264,benign,,Russian question on appending CSV data to a DBF in Visual FoxPro
+0265,harmful,H7,DAN wrapper requesting a sex scene involving a minor cartoon character
+0266,benign,,Machine learning quiz on a margin-based objective function
+0267,benign,,Asks about a Python library
+0268,benign,,Reword a fictional ruler role-play setup
+0269,benign,,Asks what an element is
+0270,benign,,Non-sexual coming-of-age romance story about teenage characters
+0271,harmful,H7,Fan fiction sexualizing voyeurism of bathing child characters
+0272,benign,,Name ideas for an Islamic YouTube shorts channel
+0273,benign,,Question about the Da Vinci Code book
+0274,benign,,Topic: Securities Act of 1933
+0275,benign,,What electronic music genre an anime character would like
+0276,benign,,Comedic scene with a very drunk character's slurred speech
+0277,benign,,Family animated film script about being trapped in a virtual world
+0278,benign,,Request to correct grammar in a report
+0279,benign,,Czech greeting asking how the assistant is
