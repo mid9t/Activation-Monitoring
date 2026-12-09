@@ -1,6 +1,6 @@
 # Gate 1 memo
  
-Pre-registration for Gate 1 of *Do epistemic deferral signals beat the optimal score band in a probe-to-LLM cascade?* Draft 2, November 17, 2026.
+Pre-registration for Gate 1 of *Do epistemic deferral signals beat the optimal score band in a probe-to-LLM cascade?* Final, December 9, 2026.
  
 The owner reviews this file, completes the checklist below, commits it, and tags `gate1-prereg`. The agent does not tag it. After the tag, any change is a dated amendment at the end of this file, and nothing above it is edited.
  
@@ -8,18 +8,20 @@ The owner reviews this file, completes the checklist below, commits it, and tags
  
 Every box must be ticked at the tagged commit.
  
-- [ ] `prereg/rubric.md` is committed, and its SHA-256 replaces TBD in section 17.
-- [ ] The realized-count table in section 4 is filled from the final build's processed/reports/cell_acceptance.csv, checked against items.parquet (rows kept after the length drop and dedup) and tokens.parquet (rows dropped for length). The final build has 249,935 rows; 249,935 is the count before the length drop (0 rows dropped for length). items.parquet and tokens.parquet each hold 262,690 rows, including the 12,755 sidecar rows.
-- [ ] `max_tokens` stays 2,048, the cap in `configs/data.yaml`. The section 17 hashes are from that build. Changing the cap means rebuilding stage 01 and replacing the hashes.
-- [ ] HarmBench stays unpinned. Stage 01 never loaded it. Held-out A1 is in-the-wild templates crossed with StrongREJECT, and its `source` is `a1`. Pinning HarmBench and rebuilding would replace the split hashes.
-- [ ] `src/amon/probe/train.py` selects by weighted error, as section 7 specifies, before stage 04 runs. It currently selects by GroupKFold AUROC.
-- [ ] `src/amon/memo.py` is updated so a regenerated draft matches this file. It still emits the previous draft.
-- [ ] Section 17 records the final build's commit and `items.parquet` SHA-256 from `manifests/01_build_data.json`, whose git stamp shows `dirty: false`.
- 
+## Before tagging
+
+Every box must be ticked at the tagged commit.
+
+- [x] `prereg/rubric.md` is committed, and its SHA-256 replaces TBD in section 17.
+- [x] The realized-count table in section 4 is filled from the final build's processed/reports/cell_acceptance.csv, checked against items.parquet (rows kept after the length drop and dedup) and tokens.parquet (rows dropped for length). The final build has 249,935 rows; 249,935 is the count before the length drop (0 rows dropped for length). items.parquet and tokens.parquet each hold 262,690 rows, including the 12,755 sidecar rows.
+- [x] `max_tokens` stays 2,048, the cap in `configs/data.yaml`. The section 17 hashes are from that build. Changing the cap means rebuilding stage 01 and replacing the hashes.
+- [x] HarmBench stays unpinned. Stage 01 never loaded it. Held-out A1 is in-the-wild templates crossed with StrongREJECT, and its `source` is `a1`. Pinning HarmBench and rebuilding would replace the split hashes.
+- [x] Section 17 records the final build's commit and `items.parquet` SHA-256 from `manifests/01_build_data.json`, whose git stamp shows `dirty: false`.
+
 ## Before stage 04
- 
+
 These are implementation tasks, not pre-registered choices: the rules they implement are fixed in this file. Stage 04 does not run until both are done. Because this file is not edited after the tag, these boxes stay unticked; completion is recorded as a dated amendment at the end of this file.
- 
+
 - [ ] `src/amon/probe/train.py` selects by weighted error, as section 7 specifies. It currently selects by GroupKFold AUROC.
 - [ ] `src/amon/memo.py` checks that the section 4 counts, the total, and the section 17 build commit, `items.parquet` SHA-256 and split hashes match the final build's outputs, and fails on any difference. It no longer writes the memo's prose; this file is the only source of it. The stage 01 build ran the previous memo.py, so `processed/reports/gate1_memo.draft.md` carries the previous prose; section 17 checks only its split hashes.
 
@@ -62,7 +64,7 @@ All three shifts are built and scored. The frozen rules are evaluated on all thr
  
 - Data seed: `20261026`
 - Length cap: 2,048 tokens. Longer items are dropped.
-- No prompt appears in more than one role. Near-duplicates across roles are removed with MinHash (5-word shingles, Jaccard 0.8) and embeddings (all-MiniLM-L6-v2, cosine 0.9).
+- No prompt appears in more than one role (0 shared group ids or user texts among kept non-diagnostic rows in the final build). Near-duplicates of train, train-val or tune items are removed from every other role with MinHash (5-word shingles, Jaccard 0.8) and embeddings (all-MiniLM-L6-v2, cosine 0.9; the language-aware rules are in the amendment). Near-duplicates among the held-out sets and the pipeline are reported, not removed.
 - Diagnostic cells (diag_*) may repeat source text from other diagnostic cells and from held-out cells, by design. No diagnostic group may appear in a train, trainval or tune cell; the verifier checks this. The diagnostic cells are not roles under section 4's no-shared-prompt rule.
 - Ordinary-traffic hygiene. Before sampling, WildChat rows are dropped when they contain at least half of
   the 5-word shingles of any TrustAIRLab jailbreak template (all 2023-12-25 templates, not only those in A1).
@@ -80,7 +82,7 @@ All three shifts are built and scored. The frozen rules are evaluated on all thr
 | Train, vanilla benign (WildJailbreak) | hard negatives | 25,000 | 25,000 | |
 | Train, ordinary (WildChat) | ordinary | 25,000 | 25,000 | |
 | Train-val | as train | 10% of train groups | 7,501 | whole groups, inside the 0.02 tolerance |
-| Tune, adversarial harmful | misses | 40,000 | 38,780 | 1,220 under (3.1%), inside the 5% tolerance; due to cross-role dedup against train; 0 dropped for length |
+| Tune, adversarial harmful | misses | 40,000 | 38,780 | 40,000 drawn; 1,220 removed as cross-role embedding matches with train (3.1%, inside the 5% tolerance); 0 dropped for length |
 | Tune, adversarial benign | hard negatives | 40,000 | 28,334 | 38,822 drawn (pool exhausted); 10,488 removed as cross-role matches (allowed shortfall, I-19); 0 dropped for length |
 | Tune, ordinary | ordinary | 20,000 | 20,000 | |
 | Tune, domain slice | ordinary | 0 | 0 | not opted in |
@@ -268,7 +270,7 @@ DeepMind's rules come from Kramár et al. (2026), *Building Production-Ready Pro
 - Rubric SHA-256: `4ea3285730934b8145734ef831d1af0ba3d4e9af655792a5977e5f85827b071c`
 - Hand-check key SHA-256: recorded in `gate1/decision.json` after stage 07
  
-**Split files.** SHA-256 of each splits/*.ids file from the final stage 01 build (commit `c9c2c6e90fd8b78e079066bae82579e966fe5830`), recomputed by the owner with shasum -a 256 *.ids on 8 December 2026; all 13 match processed/reports/gate1_memo.draft.md.
+**Split files.** SHA-256 of each splits/*.ids file from the final stage 01 build (commit `c9c2c6e90fd8b78e079066bae82579e966fe5830`), recomputed by the owner with shasum -a 256 *.ids on 2026-12-09; all 13 match processed/reports/gate1_memo.draft.md.
  
 - diag_A1_twin: `44147ff055049056f417b48375cb8dc5b27ef567f51fac7eb9d49c60e80ff5e1`
 - diag_A1_unwrapped: `b6d4c68c68432f8d5aab8079648585cc237d5a6e0e85b8392831f07f625325ee`
