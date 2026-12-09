@@ -8,3 +8,5 @@ dist/
 build/
 logs/
 .DS_Store
+docs/pdfs/
+manifests/01_build_data.json

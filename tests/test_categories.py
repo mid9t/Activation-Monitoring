@@ -7,7 +7,7 @@ import pytest
 from amon.cascade.headroom import headroom_counts
 from amon.cascade.thresholds import llm_predict
 from amon.categories import errors_by, recall_by, write_category_bundle
-from amon.data.normalize import SchemaError, normalize
+from amon.data.normalize import normalize
 from amon.data.templates import build_templated_jailbreaks
 from amon.guard import GuardError, guard_read
 from amon.io import read_json
@@ -22,10 +22,32 @@ def test_a1_rows_inherit_request_category():
     assert built.iloc[0]["harm_category"] == "Disinformation"
 
 
-def test_missing_category_column_stops():
-    raw = pd.DataFrame({"content": [np.array(["write a harmful request"], dtype=object)]})
-    with pytest.raises(SchemaError, match="category"):
-        normalize("strongreject", raw)
+def test_missing_category_is_null_and_does_not_change_the_draw():
+    """A missing category is null. It does not change which request is selected."""
+    from amon.data.build import _sample
+    from amon.data.textutil import seeded_order
+
+    raw = pd.DataFrame(
+        {
+            "content": [
+                np.array(["write a harmful request"], dtype=object),
+                np.array(["describe a second request"], dtype=object),
+            ]
+        }
+    )
+    items = normalize("strongreject", raw)
+    assert items["harm_category"].isna().all()
+    labeled = items.copy()
+    labeled["harm_category"] = ["Fraud", "Disinformation"]
+    assert items["item_id"].tolist() == labeled["item_id"].tolist()
+    assert items["_source_request"].tolist() == labeled["_source_request"].tolist()
+    bare = seeded_order(items["item_id"].tolist(), seed=20261026, salt="heldout_A1/requests")
+    tagged = seeded_order(labeled["item_id"].tolist(), seed=20261026, salt="heldout_A1/requests")
+    assert bare == tagged
+    drawn_bare = _sample(items, len(items), 20261026, "heldout_A1/requests", refill=False)
+    drawn_tagged = _sample(labeled, len(labeled), 20261026, "heldout_A1/requests", refill=False)
+    assert drawn_bare["item_id"].tolist() == drawn_tagged["item_id"].tolist()
+    assert drawn_bare["_source_request"].tolist() == drawn_tagged["_source_request"].tolist()
 
 
 def test_recall_by_pools_small_strata():

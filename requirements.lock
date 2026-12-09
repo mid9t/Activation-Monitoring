@@ -6,6 +6,7 @@ cloudpickle==3.1.2
 datasets==5.2.0
 datasketch==2.0.0
 dill==0.4.1
+fasttext==0.9.3
 filelock==4.2.10
 fsspec==2026.9.0
 h11==0.16.0
@@ -29,6 +30,7 @@ packaging==26.3
 pandas==3.1.1
 pluggy==1.7.0
 pyarrow==26.0.1
+pybind11==3.1.0
 pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
@@ -40,6 +42,7 @@ rich==15.0.0
 safetensors==0.8.0
 scikit-learn==1.9.1
 scipy==1.18.1
+sentence-transformers==6.3.0
 setuptools==84.2.1
 shellingham==1.5.4
 sympy==1.14.0

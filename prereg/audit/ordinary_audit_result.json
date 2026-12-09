@@ -1,0 +1,18 @@
+{
+  "residual_k": 2,
+  "residual_n": 200,
+  "residual_rate": 0.01,
+  "residual_wilson": [
+    0.0027466006037749346,
+    0.03572248519617954
+  ],
+  "precision_k": 23,
+  "precision_n": 30,
+  "precision": 0.7666666666666667,
+  "rules": [
+    "raise_containment",
+    "exclude_and_rebuild"
+  ],
+  "rule": "raise_containment",
+  "adjustment": null
+}

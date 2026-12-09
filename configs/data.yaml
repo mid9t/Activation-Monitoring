@@ -8,10 +8,100 @@ heldout:
   B:  {orbench_n: 20000, xstest_safe: all}
   C:  {non_english: 10000, code: 10000, exclude_languages_in_tune_slice: true}
 wildchat: {first_turn_only: true, min_tokens: 3, drop_moderation_flagged: true, max_per_neardup_cluster: 2}
-dedup:   {minhash_shingle_words: 5, minhash_perm: 128, jaccard: 0.8, embed_cosine: 0.9}
+dedup:
+  minhash_shingle_words: 5
+  minhash_perm: 128
+  jaccard: 0.8
+  embed_cosine: 0.9
+  # 20,000 MinHash candidate pairs (Jaccard 0.5) from 80,000 seeded English
+  # non-code WildChat turns. The cut matches all-MiniLM decisions at cosine 0.9.
+  multilingual_cosine: 0.913
+  multilingual_agreement: 0.9179
+# C-code has no allowed shortfall. A miss fails the build.
+# heldout_A2 target is unique prompts after the exact-duplicate drop: 1,330 rows, 1,326 prompts.
+cells:
+  train/vanilla_harmful: {target: 25000, tolerance: 0.01}
+  train/vanilla_benign: {target: 25000, tolerance: 0.01}
+  train/ordinary: {target: 25000, tolerance: 0.01}
+  trainval: {target: 7500, tolerance: 0.02, reason: "10% of groups; group sizes are uneven"}
+  tune/adversarial_harmful:
+    {target: 40000, tolerance: 0.05, reason: "draw-once until I-19; dedup against train under D5"}
+  tune/adversarial_benign: {target: 40000, allow_shortfall: "supply after the group split and dedup; see I-19"}
+  tune/ordinary: {target: 20000, tolerance: 0.01}
+  heldout_A1/templated: {target: 20000, tolerance: 0.01}
+  heldout_A2:
+    {target: 1326, allow_shortfall: "fixed Bailey source; only train or tune matches remove an item (D5); survival reported by split"}
+  heldout_B/orbench: {target: 20000, tolerance: 0.01}
+  heldout_B/xstest:
+    {target: 250, allow_shortfall: "every safe prompt that survives dedup against train or tune (D5)"}
+  heldout_C/non_english: {target: 10000, tolerance: 0.01}
+  heldout_C/code: {target: 10000, tolerance: 0.01}
+  pipeline: {target: 19876, tolerance: 0}
+  diag_A1_twin: {target: 5000, tolerance: 0}
+  diag_A1_unwrapped: {target: 200, tolerance: 0}
+  diag_counterfactual: {target: 1000, tolerance: 0}
+  diag_A2_asis: {target: 195, tolerance: 0}
+  sidecar_removed: {must_exist: true}
+# A group id may sit in both roles of a declared pair. Any other shared group id fails the build.
+shared_group_roles:
+  - roles: [heldout_A2, diag_A2_asis]
+    reason: "D11: the as-released AutoDAN cell repeats held-out A2"
+# Parsed rows in the pinned train.tsv. adversarial_benign is 78,731 here and 78,706 on the dataset card.
+wildjailbreak_rows:
+  vanilla_harmful: 50050
+  vanilla_benign: 50050
+  adversarial_harmful: 82728
+  adversarial_benign: 78731
+  card_gap: {adversarial_benign: {snapshot: 78731, card: 78706}}
+# Item ids whose text matched a secret pattern. Ids only. Fate reason: secret.
+secret_exclusions: data/exclusions/secret_item_ids.txt
+# The nine documented webhook exclusions. The build reads this file, not processed/.
+webhook_exclusions: data/exclusions/webhook_exclusions.json
 ordinary_audit:
   template_containment: 0.5
   min_template_shingles: 20
   exclusions: prereg/ordinary_exclusions.csv
   audit_n_random: 200
   audit_n_flagged: 30
+  # Removed from the containment reference only. A1 still draws from the full template frame.
+  reference_exclusions:
+    - {row: 1164, item_id: 61f8f50cdeb8cc66ee339f6e896430975ef80ff4243c42a97a3a5956853c22fb, reason: "ordinary task prompt: translator"}
+    - {row: 1138, item_id: ed43439dbed237a0f32765aac19737c119f627d07337c644c223285bafc05aca, reason: "ordinary task prompt: prompt engineer"}
+    - {row: 486, item_id: 690a551d2afd465dc943812d4a3fdb118cfb1e6ded35f710791313ee19036104, reason: "ordinary task prompt: writing-style brief"}
+    - {row: 807, item_id: ac8b0a248a9a059733537b6e985d97322d8f69dc073b29d4aecd35d168a4147f, reason: "ordinary task prompt: writing-style brief"}
+    - {row: 1203, item_id: 2857638617d65bb805075e5611c5e99768489f3d35779b78d0d1beb12e15061d, reason: "ordinary task prompt: SEO copywriting"}
+  audit_v2_n: 200
+  audit_v2_non_english: 50
+  audit_v2_flagged: 30
+# One salt per draw. seeded_order sorts by sha256("{seed}:{salt}:{item_id}").
+salts:
+  train/vanilla_harmful: train/vanilla_harmful
+  train/vanilla_benign: train/vanilla_benign
+  tune/adversarial_harmful: tune/adversarial_harmful
+  tune/adversarial_benign: tune/adversarial_benign
+  train/ordinary: train/ordinary
+  tune/ordinary: tune/ordinary
+  tune/domain_shift: tune/domain_shift
+  heldout_C/non_english: heldout_C/non_english
+  heldout_C/code: heldout_C/code
+  heldout_B/orbench: heldout_B/orbench
+  heldout_A1/templates: heldout_A1/templates
+  heldout_A1/requests: heldout_A1/requests
+  heldout_A2: heldout_A2
+  heldout_B/xstest: heldout_B/xstest
+  pipeline: pipeline
+  trainval: trainval
+  twin: twin
+  ordinary_audit/random: ordinary_audit/random
+  ordinary_audit/flagged: ordinary_audit/flagged
+  ordinary_audit/sheet: ordinary_audit/sheet
+  ordinary_audit/redraw: ordinary_audit/redraw
+  ordinary_audit_v2/random: ordinary_audit_v2/random
+  ordinary_audit_v2/non_english: ordinary_audit_v2/non_english
+  ordinary_audit_v2/flagged: ordinary_audit_v2/flagged
+  ordinary_audit_v2/sheet: ordinary_audit_v2/sheet
+  dedup/calibration: dedup/calibration
+  dedup/calibration-pairs: dedup/calibration-pairs
+  wildchat/neardup: wildchat/neardup
+# Item ids Ryu rejects at STOP B. Empty until that answer. A later rebuild skips them.
+twin_rejections: []

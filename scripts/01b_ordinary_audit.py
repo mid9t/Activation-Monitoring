@@ -15,15 +15,18 @@ import pandas as pd
 from amon.config import load_config, require_paths
 from amon.data.audit import audit_sample, flag_template_rows, score_audit
 from amon.guard import repo_root
-from amon.io import read_json, write_json
+from amon.io import write_json
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ordinary-cell hand audit.")
     parser.add_argument("--score", action="store_true", help="Score a labeled sheet and write exclusions.")
+    parser.add_argument("--v2", action="store_true", help="Draw 200 kept ordinary rows from the fate tables.")
     args = parser.parse_args(argv)
     if args.score:
         return _score()
+    if args.v2:
+        return _draw_v2()
     return _draw()
 
 
@@ -55,6 +58,46 @@ def _draw() -> int:
     return 0
 
 
+def _draw_v2() -> int:
+    """Blank sheet from the baseline build. The files stay out of prereg/."""
+    from amon.data.audit import draw_ordinary_v2, write_v2_audit
+
+    cfg = load_config("data.yaml")
+    data_root = require_paths().data_root
+    root = data_root / "processed"
+    items = pd.read_parquet(root / "items.parquet")
+    pools = root / "pools"
+    frames = [pd.read_parquet(path) for path in sorted(pools.glob("**/*_fate.parquet"))]
+    if not frames:
+        raise SystemExit(f"missing fate tables under {pools}")
+    pool_path = data_root / "checkpoints" / "01" / "normalized_wildchat.parquet"
+    if not pool_path.is_file():
+        raise SystemExit(f"missing the pre-walk WildChat pool at {pool_path}")
+    pool = pd.read_parquet(pool_path, columns=["item_id", "_source_request"])
+    audit_cfg = cfg["ordinary_audit"]
+    try:
+        sheet, key = draw_ordinary_v2(
+            pd.concat(frames, ignore_index=True),
+            items,
+            int(cfg["seed"]),
+            n_random=int(audit_cfg.get("audit_v2_n", 200)),
+            n_non_english=int(audit_cfg.get("audit_v2_non_english", 50)),
+            n_flagged=int(audit_cfg.get("audit_v2_flagged", 30)),
+            pool=pool,
+        )
+        sheet_path, key_path = write_v2_audit(sheet, key, root / "audits" / "ordinary_audit_v2")
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    digest = hashlib.sha256(key_path.read_bytes()).hexdigest()
+    sheet_digest = hashlib.sha256(sheet_path.read_bytes()).hexdigest()
+    print(f"sheet {sheet_digest}")
+    print(f"key {digest}")
+    print(f"sheet {sheet_path}", file=sys.stderr)
+    print(f"key {key_path}", file=sys.stderr)
+    print(f"rows {len(sheet)}", file=sys.stderr)
+    return 0
+
+
 def _score() -> int:
     sheet_path, key_path = _paths()
     sheet = pd.read_csv(sheet_path, dtype=str).fillna("")
@@ -67,13 +110,11 @@ def _score() -> int:
     out = root / "prereg" / "ordinary_exclusions.csv"
     exclusions.to_csv(out, index=False)
     payload = result
-    previous = root / "prereg" / "audit" / "ordinary_audit_result.json"
-    already = previous.is_file() and bool(read_json(previous).get("adjustment"))
-    if "raise_containment" in result["rules"] and not already:
-        payload["adjustment"] = _redraw_flagged(sheet, key, sheet_path, key_path)
+    # The one containment adjustment is a separate draw. Scoring must not rewrite
+    # the labeled sheet or the threshold.
+    payload["adjustment"] = None
+    if "raise_containment" in result["rules"]:
         payload["rule"] = "raise_containment"
-    else:
-        payload["adjustment"] = None
     write_json(root / "prereg" / "audit" / "ordinary_audit_result.json", payload)
     print(payload["rule"])
     return 0
@@ -89,7 +130,9 @@ def _redraw_flagged(sheet, key, sheet_path, key_path) -> dict:
     scored, _report = flag_template_rows(pool, templates, audit_cfg)
     flagged = scored.loc[scored["_template_containment"] >= 0.7]
     flagged = flagged.loc[~flagged["item_id"].astype(str).isin(set(key["item_id"].astype(str)))]
-    _extra_sheet, extra_key = audit_sample(flagged.iloc[0:0], flagged, 0, 30, int(cfg["seed"]) + 1)
+    _extra_sheet, extra_key = audit_sample(
+        flagged.iloc[0:0], flagged, 0, 30, int(cfg["seed"]), salt="ordinary_audit/redraw"
+    )
     start = int(key["audit_id"].astype(int).max()) + 1 if len(key) else 0
     extra_key = extra_key.copy()
     extra_key["audit_id"] = [f"{start + index:04d}" for index in range(len(extra_key))]

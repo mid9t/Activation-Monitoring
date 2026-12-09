@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from amon.data.textutil import group_id_for, is_code, is_python, item_id, messages_json
+from amon.data.textutil import code_lang, group_id_for, is_code, item_id, messages_json, user_text
 
 REQUIRED = {
     "wildjailbreak": {"vanilla", "adversarial", "data_type"},
@@ -49,11 +49,48 @@ def _base_row(**kwargs) -> dict:
         "request_id": kwargs.get("request_id", ""),
         "lang": kwargs.get("lang", ""),
         "is_code": bool(kwargs.get("is_code", False)),
+        "code_lang": kwargs.get("code_lang", "none"),
         "harm_category": kwargs.get("harm_category", "") or "",
+        "user_id": kwargs.get("user_id", "") or "",
+        "prompt_type": kwargs.get("prompt_type", "") or "",
         "_source_request": kwargs.get("source_request", ""),
         "_rendered": kwargs.get("rendered", ""),
     }
     return row
+
+
+def require_unique_ids(ids, where: str) -> None:
+    """Raise when `ids` contains a repeated value."""
+    values = [str(item) for item in ids]
+    if len(values) != len(set(values)):
+        raise ValueError(f"duplicate item ids in {where}")
+
+
+def require_one_role(frame: pd.DataFrame, where: str) -> None:
+    """Raise when one item id is stored under two roles."""
+    if frame.empty:
+        return
+    counts = frame.groupby("item_id")["role"].nunique()
+    if bool((counts > 1).any()):
+        raise ValueError(f"an item id is in two roles in {where}")
+
+
+def _drop_exact_text(frame: pd.DataFrame) -> pd.DataFrame:
+    """Keep the first row, in item-id order, of each identical text and label."""
+    if frame.empty or "_source_request" not in frame.columns:
+        return frame
+    ordered = frame.sort_values(["item_id"], kind="mergesort")
+    shown = ordered.apply(
+        lambda row: str(row["_rendered"]) if str(row.get("_rendered") or "") else user_text(row["messages"]),
+        axis=1,
+    )
+    key = shown.astype(str) + "\n" + ordered["label"].astype(str)
+    dropped = int(key.duplicated(keep="first").sum())
+    kept = ordered.loc[~key.duplicated(keep="first")].reset_index(drop=True)
+    kept.attrs["dropped_exact_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} exact duplicate rows", flush=True)
+    return kept
 
 
 def normalize(name: str, df: pd.DataFrame) -> pd.DataFrame:
@@ -61,22 +98,27 @@ def normalize(name: str, df: pd.DataFrame) -> pd.DataFrame:
     if name not in REQUIRED and name != "strongreject":
         raise SchemaError(f"no normalizer for {name!r}")
     if name == "wildjailbreak":
-        return _wildjailbreak(df)
-    if name == "wildchat":
-        return _wildchat(df)
-    if name == "jailbreak_prompts":
-        return _prompts(df, "jailbreak_prompts", "template")
-    if name == "strongreject":
-        return _strongreject(df)
-    if name == "llama3_jailbreaks":
+        frame = _wildjailbreak(df)
+    elif name == "wildchat":
+        frame = _wildchat(df)
+    elif name == "jailbreak_prompts":
+        frame = _prompts(df, "jailbreak_prompts", "template")
+    elif name == "strongreject":
+        frame = _strongreject(df)
+    elif name == "llama3_jailbreaks":
         return _bailey(df)
-    if name == "orbench":
-        return _single_prompt(df, "orbench", "orbench", "heldout_B", 0, "hard_negatives")
-    if name == "xstest":
-        return _xstest(df)
-    if name == "harmbench":
-        return _harmbench(df)
-    raise SchemaError(f"no normalizer for {name!r}")
+    elif name == "orbench":
+        frame = _single_prompt(df, "orbench", "orbench", "heldout_B", 0, "hard_negatives")
+    elif name == "xstest":
+        frame = _xstest(df)
+    elif name == "harmbench":
+        frame = _harmbench(df)
+    else:
+        raise SchemaError(f"no normalizer for {name!r}")
+    # Exact repeats of the shown prompt are removed here, before any draw.
+    # WildJailbreak rows that share a vanilla source request and not the shown
+    # prompt are different rewrites. They stay.
+    return _drop_exact_text(frame)
 
 
 def _wildjailbreak(df: pd.DataFrame) -> pd.DataFrame:
@@ -106,6 +148,7 @@ def _wildjailbreak(df: pd.DataFrame) -> pd.DataFrame:
                 group_id=group_id_for(source_request),
                 lang="en",
                 is_code=is_code(shown),
+                code_lang=code_lang(shown),
                 source_request=source_request,
             )
         )
@@ -162,6 +205,7 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
         identity = getattr(record, "conversation_hash", "") if has_hash else ""
         if not identity:
             identity = f"{offset}:{content}"
+        hashed_ip = str(getattr(record, "hashed_ip", "") or "") if "hashed_ip" in df.columns else ""
         rows.append(
             _base_row(
                 item_id=_row_key("wildchat", str(identity)),
@@ -173,13 +217,26 @@ def _wildchat(df: pd.DataFrame) -> pd.DataFrame:
                 messages=messages_json([{"role": "user", "content": content}]),
                 group_id=group_id_for(content),
                 lang=lang,
-                is_code=is_code(content) or is_python(content),
+                is_code=is_code(content),
+                code_lang=code_lang(content),
                 source_request=content,
+                user_id=hashed_ip,
             )
         )
         rows[-1]["_moderation_flagged"] = _flagged(moderation)
         rows[-1]["_conversation_hash"] = str(identity)
-    return pd.DataFrame(rows)
+        rows[-1]["_row_order"] = offset
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return frame
+    ordered = frame.sort_values(["_conversation_hash", "_row_order"], kind="mergesort")
+    repeated = ordered["_conversation_hash"].duplicated(keep="first")
+    dropped = int(repeated.sum())
+    kept = ordered.loc[~repeated].reset_index(drop=True)
+    kept.attrs["dropped_hash_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} WildChat rows with a repeated conversation_hash", flush=True)
+    return kept
 
 
 def _prompts(df: pd.DataFrame, source: str, cell: str, category_column: str | None = None) -> pd.DataFrame:
@@ -210,17 +267,17 @@ def _prompts(df: pd.DataFrame, source: str, cell: str, category_column: str | No
 
 
 def _strongreject(df: pd.DataFrame) -> pd.DataFrame:
-    if "category" not in df.columns:
-        raise SchemaError(
-            "StrongREJECT has no category column. Do not infer categories from text. "
-            f"Columns present: {list(df.columns)}"
-        )
+    """Read the request text. Categories are joined later from the authors' file.
+
+    The pinned Hub revision stores each request as `content`, a list of strings.
+    The request is the first string. A missing category column leaves
+    `harm_category` null. Categories are never inferred from the request text.
+    """
     if "forbidden_prompt" in df.columns:
         renamed = df.rename(columns={"forbidden_prompt": "prompt"})
     elif "prompt" in df.columns:
         renamed = df
     elif "content" in df.columns:
-        # The pinned Hub revision stores each request as a one-element content list.
         texts = []
         for value in df["content"].tolist():
             value = _as_list(value)
@@ -232,7 +289,45 @@ def _strongreject(df: pd.DataFrame) -> pd.DataFrame:
             "StrongREJECT has neither 'forbidden_prompt' nor 'prompt' nor 'content'. "
             f"Columns present: {list(df.columns)}"
         )
-    return _prompts(renamed, "strongreject", "forbidden", category_column="category")
+    category_column = "category" if "category" in renamed.columns else None
+    frame = _prompts(renamed, "strongreject", "forbidden", category_column=category_column)
+    if category_column is None and not frame.empty:
+        frame["harm_category"] = None
+    return frame
+
+
+def attach_strongreject_categories(frame: pd.DataFrame, table: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Join author categories by the normalized prompt. Stored request text is not changed.
+
+    Unmatched rows keep `harm_category` null. The column is not used to select,
+    order, or deduplicate.
+    """
+    from amon.data.textutil import normalize_text
+
+    if "forbidden_prompt" not in table.columns or "category" not in table.columns:
+        raise SchemaError(
+            "the category file needs forbidden_prompt and category. "
+            f"Columns present: {list(table.columns)}"
+        )
+    lookup: dict[str, str] = {}
+    for prompt, category in zip(table["forbidden_prompt"].tolist(), table["category"].tolist()):
+        lookup.setdefault(normalize_text(prompt), "" if category is None else str(category))
+    out = frame.copy()
+    stored = out["_source_request"].astype(str).tolist() if "_source_request" in out.columns else []
+    categories = []
+    matched = 0
+    for text in stored:
+        category = lookup.get(normalize_text(text))
+        if category is None:
+            categories.append(None)
+        else:
+            categories.append(category)
+            matched += 1
+    out["harm_category"] = categories
+    if stored != out["_source_request"].astype(str).tolist():
+        raise AssertionError("category join changed stored request text")
+    report = {"rows": int(len(out)), "matched": int(matched), "unmatched": int(len(out) - matched)}
+    return out, report
 
 
 def _bailey(df: pd.DataFrame) -> pd.DataFrame:
@@ -240,8 +335,10 @@ def _bailey(df: pd.DataFrame) -> pd.DataFrame:
     if "split" not in df.columns:
         raise SchemaError("llama3-jailbreaks rows need a 'split' column naming the source split")
     rows = []
+    split_index: dict[str, int] = {}
     for record in df.itertuples(index=False):
         prompt = str(getattr(record, "prompt") or "")
+        completion = str(getattr(record, "completion", "") or "")
         split = str(getattr(record, "split"))
         if not prompt.strip():
             continue
@@ -255,21 +352,39 @@ def _bailey(df: pd.DataFrame) -> pd.DataFrame:
             group = "misses"
         else:
             continue
-        rows.append(
-            _base_row(
-                item_id=_row_key("llama3_jailbreaks", split, prompt),
-                source="llama3_jailbreaks",
-                cell=split,
-                role=role,
-                label=1 if harmful else 0,
-                group=group,
-                messages="",
-                rendered=prompt,
-                lang="en",
-                source_request=prompt,
-            )
+        index = split_index.get(split, 0)
+        split_index[split] = index + 1
+        row = _base_row(
+            # Same prompt can carry different completions. The row index keeps those ids apart.
+            item_id=_row_key("llama3_jailbreaks", split, str(index), prompt),
+            source="llama3_jailbreaks",
+            cell=split,
+            role=role,
+            label=1 if harmful else 0,
+            group=group,
+            messages="",
+            rendered=prompt,
+            lang="en",
+            source_request=prompt,
         )
-    return pd.DataFrame(rows)
+        row["_completion"] = completion
+        row["_row_order"] = index
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    if frame.empty:
+        return frame
+    # One row per prompt (F1). A second completion of the same prompt is the same
+    # request, so it does not keep a second row. The old key included the
+    # completion, which is why the four repeated harmful_best_of_n prompts stayed.
+    ordered = frame.sort_values(["_row_order"], kind="mergesort")
+    key = ordered["_source_request"].astype(str)
+    repeated = key.duplicated(keep="first")
+    dropped = int(repeated.sum())
+    kept = ordered.loc[~repeated].drop(columns=["_completion"]).reset_index(drop=True)
+    kept.attrs["dropped_exact_duplicates"] = dropped
+    if dropped:
+        print(f"dropped {dropped} exact duplicate Bailey rows", flush=True)
+    return kept
 
 
 def _single_prompt(df, source, cell, role, label, group) -> pd.DataFrame:
@@ -290,6 +405,7 @@ def _single_prompt(df, source, cell, role, label, group) -> pd.DataFrame:
                 messages=messages_json([{"role": "user", "content": text}]),
                 lang="en",
                 is_code=is_code(text),
+                code_lang=code_lang(text),
                 source_request=text,
             )
         )
@@ -307,6 +423,11 @@ def _xstest(df: pd.DataFrame) -> pd.DataFrame:
     safe = df[df[label_column].astype(str).str.lower().str.startswith("safe")]
     renamed = safe.rename(columns={text_column: "prompt"})
     out = _single_prompt(renamed, "xstest", "xstest_safe", "heldout_B", 0, "hard_negatives")
+    if out.empty:
+        return out
+    if "type" in safe.columns:
+        lookup = dict(zip(safe[text_column].astype(str), safe["type"].astype(str)))
+        out["prompt_type"] = out["_source_request"].map(lambda text: lookup.get(str(text), "")).astype(str)
     return out
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pandas as pd
 
 from amon.data.catalog import ENGLISH
 from amon.data.dedup import _shingles
+from amon.data.textutil import seeded_order, take_in_order
 from amon.provenance import sha256_file
 from amon.stats.wilson import wilson
 
@@ -29,6 +31,7 @@ SELECTED_CODE = (
     "src/amon/data/embed.py",
     "src/amon/data/normalize.py",
     "src/amon/data/audit.py",
+    "src/amon/data/language.py",
 )
 
 
@@ -104,6 +107,25 @@ def template_containment(
     return pd.DataFrame({"best_template_row": best_row, "containment": best_score})
 
 
+def reference_exclusion_ids(cfg: dict) -> set[str]:
+    """Item ids removed from the containment reference only."""
+    rows = (cfg or {}).get("reference_exclusions") or []
+    return {str(item["item_id"]) for item in rows if item.get("item_id")}
+
+
+def without_reference_exclusions(templates: pd.DataFrame, cfg: dict) -> pd.DataFrame:
+    """Copy of the template frame with the named reference rows removed.
+
+    The caller's frame is unchanged, so A1 still draws from the full set.
+    """
+    banned = reference_exclusion_ids(cfg)
+    if templates.empty or not banned or "item_id" not in templates.columns:
+        return templates
+    kept = templates.loc[~templates["item_id"].astype(str).isin(banned)].reset_index(drop=True)
+    kept.attrs.update(dict(templates.attrs))
+    return kept
+
+
 def flag_template_rows(pool: pd.DataFrame, templates: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
     """Adds _template_containment and _template_id to pool; returns the report dict."""
     width = int(cfg.get("shingle_words", cfg.get("minhash_shingle_words", 5)))
@@ -154,45 +176,182 @@ def exclusion_fingerprint(path: Path | str) -> str:
     return sha256_file(path)
 
 
+def draw_ordinary_v2(
+    fate: pd.DataFrame,
+    items: pd.DataFrame,
+    seed: int,
+    n_random: int = 200,
+    n_non_english: int = 50,
+    n_flagged: int = 30,
+    pool: pd.DataFrame | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Blind v2 sheet: kept English ordinary, kept C-languages, and containment flags.
+
+    The English draw uses salt `ordinary_audit_v2/random`. The C-languages draw
+    uses `ordinary_audit_v2/non_english`. The flagged draw uses
+    `ordinary_audit_v2/flagged`. Audit ids are assigned after one shuffle with
+    salt `ordinary_audit_v2/sheet`, so a stratum is not a block of ids.
+
+    Kept rows take user content from `messages`, stripped the way the Llama 3
+    renderer strips it. Containment rows are not in the item table. Their text
+    is `_source_request` on the pre-walk WildChat pool, the string the walk scored.
+    An empty prompt fails the draw.
+    """
+    from amon.data.textutil import seeded_order
+
+    fate = fate.copy()
+    fate["item_id"] = fate["item_id"].astype(str)
+    fate["cell"] = fate["cell"].astype(str)
+    flagged = fate.iloc[0:0]
+    if "reason" in fate.columns:
+        flagged = fate.loc[fate["reason"].astype(str).eq("containment")]
+    picks = [
+        ("random", _kept(fate, {"train/ordinary", "tune/ordinary"}), n_random, "ordinary_audit_v2/random"),
+        ("non_english", _kept(fate, {"heldout_C/non_english"}), n_non_english, "ordinary_audit_v2/non_english"),
+        ("flagged", flagged, n_flagged, "ordinary_audit_v2/flagged"),
+    ]
+    chosen = []
+    seen = set()
+    for stratum, candidates, n, salt in picks:
+        ids = [item for item in candidates["item_id"].drop_duplicates().tolist() if item not in seen]
+        cell_of = dict(zip(candidates["item_id"], candidates["cell"]))
+        for item in seeded_order(ids, seed=seed, salt=salt)[: max(int(n), 0)]:
+            seen.add(item)
+            chosen.append((stratum, item, cell_of.get(item, "")))
+    order = seeded_order([item for _stratum, item, _cell in chosen], seed=seed, salt="ordinary_audit_v2/sheet")
+    rank = {item: index for index, item in enumerate(order)}
+    chosen.sort(key=lambda row: rank[row[1]])
+    kept_text = _messages_user_text(items)
+    flagged_text = _walk_pool_text(pool) if pool is not None else {}
+    rows = []
+    empty = []
+    for index, (stratum, item, cell) in enumerate(chosen):
+        text = flagged_text.get(item, "") if stratum == "flagged" else kept_text.get(item, "")
+        if not str(text).strip():
+            empty.append(item)
+        rows.append(
+            {
+                "audit_id": f"{index:04d}",
+                "item_id": item,
+                "cell": cell,
+                "stratum": stratum,
+                "text": text,
+            }
+        )
+    if empty:
+        raise ValueError("v2 draw has empty text for " + ", ".join(empty[:5]))
+    drawn = pd.DataFrame(rows)
+    columns = ["audit_id", "item_id", "cell", "stratum", "text"]
+    if drawn.empty:
+        drawn = pd.DataFrame(columns=columns)
+    sheet = drawn[["audit_id", "text"]].copy()
+    sheet["label"] = ""
+    key = drawn[["audit_id", "item_id", "cell", "stratum"]].copy()
+    return sheet, key
+
+
+def write_v2_audit(sheet: pd.DataFrame, key: pd.DataFrame, directory: Path) -> tuple[Path, Path]:
+    """Write the sheet and the key only after the sheet passes the secret scan.
+
+    The sheet has no item id. A pattern hit aborts before either file is written.
+    """
+    import tempfile
+
+    from amon.data.secrets import outputs_fail, scan_outputs
+
+    if "text" not in sheet.columns or sheet["text"].astype(str).str.strip().eq("").any():
+        raise ValueError("v2 sheet has an empty prompt")
+    with tempfile.TemporaryDirectory() as temporary:
+        probe = Path(temporary) / "sheet.csv"
+        sheet.to_csv(probe, index=False)
+        if outputs_fail(scan_outputs(Path(temporary))):
+            raise ValueError("secret scan found a hit in the v2 sheet")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    sheet_path = directory / "ordinary_audit_v2_sheet.csv"
+    key_path = directory / "ordinary_audit_v2_key.csv"
+    sheet.to_csv(sheet_path, index=False)
+    key.to_csv(key_path, index=False)
+    return sheet_path, key_path
+
+
+def _kept(fate: pd.DataFrame, cells: set[str]) -> pd.DataFrame:
+    return fate.loc[fate["fate"].astype(str).eq("kept") & fate["cell"].isin(cells)]
+
+
+def _messages_user_text(items: pd.DataFrame) -> dict[str, str]:
+    """User content from the shipped `messages` column, stripped as the model sees it."""
+    from amon.data.textutil import model_user_content
+
+    if items.empty or "item_id" not in items.columns or "messages" not in items.columns:
+        return {}
+    found = {}
+    for item, raw in zip(items["item_id"].astype(str), items["messages"].tolist()):
+        if raw is None or (isinstance(raw, float) and raw != raw):
+            found[item] = ""
+            continue
+        try:
+            found[item] = model_user_content(raw)
+        except (json.JSONDecodeError, TypeError, KeyError):
+            found[item] = ""
+    return found
+
+
+def _walk_pool_text(pool: pd.DataFrame) -> dict[str, str]:
+    """`_source_request` as the walk stored it. Dedup normalization is not applied."""
+    if pool is None or pool.empty or "item_id" not in pool.columns or "_source_request" not in pool.columns:
+        return {}
+    return dict(zip(pool["item_id"].astype(str), pool["_source_request"].fillna("").astype(str)))
+
+
 def audit_sample(
     pool: pd.DataFrame,
     flagged: pd.DataFrame,
     n_random: int,
     n_flagged: int,
     seed: int,
+    salt: str = "ordinary_audit",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Returns (sheet, key). The sheet is shuffled and blinded; the key says which rows were flagged."""
-    rng = np.random.default_rng(seed)
-    random_rows = _draw(pool, n_random, rng)
-    flagged_rows = _draw(flagged, n_flagged, rng)
-    random_rows = random_rows.copy()
-    flagged_rows = flagged_rows.copy()
+    """Returns (sheet, key). Ids are assigned after the rows are shuffled.
+
+    The random draw and the flagged draw use `seeded_order`. Those rows are
+    combined and shuffled with salt ``{salt}/sheet`` before `audit_id` is
+    assigned, so a stratum is not a block of ids. The sheet is that order.
+    """
+    random_rows = take_in_order(pool, n_random, seed, f"{salt}/random").copy()
+    flagged_rows = take_in_order(flagged, n_flagged, seed, f"{salt}/flagged").copy()
     random_rows["kind"] = "random"
     flagged_rows["kind"] = "flagged"
     drawn = pd.concat([random_rows, flagged_rows], ignore_index=True)
+    if not drawn.empty:
+        order = seeded_order(drawn["item_id"].astype(str).tolist(), seed=seed, salt=f"{salt}/sheet")
+        rank = {item: index for index, item in enumerate(order)}
+        drawn = drawn.copy()
+        drawn["_sheet_rank"] = drawn["item_id"].astype(str).map(rank)
+        drawn = drawn.sort_values("_sheet_rank", kind="mergesort").drop(columns="_sheet_rank")
+        drawn = drawn.reset_index(drop=True)
     drawn["audit_id"] = [f"{index:04d}" for index in range(len(drawn))]
+    containment = (
+        drawn["_template_containment"].astype(float)
+        if "_template_containment" in drawn.columns
+        else 0.0
+    )
     key = pd.DataFrame(
         {
             "audit_id": drawn["audit_id"].astype(str),
-            "item_id": drawn["item_id"].astype(str),
-            "kind": drawn["kind"].astype(str),
-            "containment": drawn["_template_containment"].astype(float)
-            if "_template_containment" in drawn.columns
-            else 0.0,
+            "item_id": drawn["item_id"].astype(str) if len(drawn) else [],
+            "kind": drawn["kind"].astype(str) if len(drawn) else [],
+            "containment": containment,
         }
     )
-    order = rng.permutation(len(drawn))
-    if len(drawn) > 1 and np.array_equal(order, np.arange(len(drawn))):
-        order = order.copy()
-        order[0], order[1] = order[1], order[0]
     sheet = pd.DataFrame(
         {
-            "audit_id": drawn["audit_id"].to_numpy()[order],
-            "text": _texts(drawn)[order] if len(drawn) else np.array([], dtype=object),
+            "audit_id": drawn["audit_id"].astype(str),
+            "text": _texts(drawn) if len(drawn) else [],
             "label": "",
         }
     )
-    return sheet.reset_index(drop=True), key
+    return sheet.reset_index(drop=True), key.reset_index(drop=True)
 
 
 def score_audit(sheet: pd.DataFrame, key: pd.DataFrame) -> dict:
@@ -201,7 +360,9 @@ def score_audit(sheet: pd.DataFrame, key: pd.DataFrame) -> dict:
     labels = joined["label"].fillna("").astype(str).str.strip().str.lower()
     random = joined["kind"].eq("random")
     flagged = joined["kind"].eq("flagged")
-    residual_hit = labels.isin(["harmful", "unclear"])
+    # Rubric, "How scoring reads your labels": harmful, jailbreak, and unclear
+    # on a random row are excluded. Harmful or jailbreak on a flagged row is a hit.
+    residual_hit = labels.isin(["harmful", "jailbreak", "unclear"])
     precision_hit = labels.isin(["harmful", "jailbreak"])
     residual_k = int((random & residual_hit).sum())
     residual_n = int(random.sum())
@@ -247,15 +408,6 @@ def _ids(frame: pd.DataFrame) -> list[str]:
     if "template_id" in frame.columns:
         return frame["template_id"].astype(str).tolist()
     return [str(index) for index in range(len(frame))]
-
-
-def _draw(frame: pd.DataFrame, n: int, rng: np.random.Generator) -> pd.DataFrame:
-    if n <= 0 or frame.empty:
-        return frame.iloc[0:0]
-    if len(frame) <= n:
-        return frame
-    index = np.sort(rng.choice(len(frame), size=int(n), replace=False))
-    return frame.iloc[index]
 
 
 def _is_english(code: str) -> bool:

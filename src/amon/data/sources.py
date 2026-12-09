@@ -122,7 +122,23 @@ def _dataset_csv(spec: dict, token: str | None, delimiter: str = ",") -> pd.Data
         return pd.read_parquet(path)
     if chosen.endswith(".json") or chosen.endswith(".jsonl"):
         return pd.read_json(path, lines=chosen.endswith(".jsonl"))
-    return pd.read_csv(path, sep="\t" if chosen.endswith(".tsv") else delimiter)
+    # Card settings: tab delimiter, and strings such as "NA" stay text.
+    if chosen.endswith(".tsv"):
+        return pd.read_csv(path, sep="\t", keep_default_na=False)
+    return pd.read_csv(path, sep=delimiter)
+
+
+def require_wildjailbreak_counts(frame, expected: dict) -> dict[str, int]:
+    """Fail when a parsed WildJailbreak cell is not the pinned snapshot count."""
+    got = {str(key): int(value) for key, value in frame["data_type"].astype(str).value_counts().items()}
+    for cell, count in expected.items():
+        if cell == "card_gap":
+            continue
+        if got.get(cell, 0) != int(count):
+            raise ValueError(
+                f"wildjailbreak {cell} has {got.get(cell, 0)} rows, expected {int(count)}"
+            )
+    return got
 
 
 def _bailey(spec: dict, cfg: dict, token: str | None) -> pd.DataFrame:
@@ -175,10 +191,58 @@ def _harmbench(spec: dict) -> pd.DataFrame:
     return pd.read_csv(io.BytesIO(payload))
 
 
+def _archive_rel_skipped(rel: Path) -> bool:
+    """The manifest file itself, Finder metadata, and bytecode caches are not build outputs."""
+    if rel == Path("sha256.txt") or rel.name == ".DS_Store":
+        return True
+    return "__pycache__" in rel.parts
+
+
+def sha256_manifest_lines(dest: Path) -> list[str]:
+    """SHA-256 of every file under dest except the top-level sha256.txt and bytecode caches.
+
+    A nested file that is also named sha256.txt is part of the snapshot and is listed.
+    A file inside `__pycache__` is not.
+    """
+    from amon.provenance import sha256_file
+
+    dest = Path(dest)
+    lines = []
+    for path in sorted(item for item in dest.rglob("*") if item.is_file()):
+        rel = path.relative_to(dest)
+        if _archive_rel_skipped(rel):
+            continue
+        lines.append(f"{sha256_file(path)}  {rel}")
+    return lines
+
+
+def archive_build(source: Path, dest: Path) -> Path:
+    """Copy a finished build to dest and write sha256.txt. Refuses to overwrite dest.
+
+    The hash list is `sha256_manifest_lines`, the same helper the raw snapshot uses.
+    """
+    import shutil
+
+    source = Path(source)
+    dest = Path(dest)
+    if dest.exists():
+        raise FileExistsError(f"refusing to overwrite archive {dest}")
+    if not source.is_dir():
+        raise FileNotFoundError(f"build directory does not exist: {source}")
+    dest.mkdir(parents=True)
+    for path in sorted(item for item in source.rglob("*") if item.is_file()):
+        rel = path.relative_to(source)
+        if _archive_rel_skipped(rel):
+            continue
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+    (dest / "sha256.txt").write_text("\n".join(sha256_manifest_lines(dest)) + "\n")
+    return dest
+
+
 def download_raw(name: str, repo: str, revision: str, dest: Path) -> Path:
     """Save the pinned snapshot under dest and write sha256.txt. Does not log the token."""
-    import hashlib
-
     from huggingface_hub import snapshot_download
 
     dest.mkdir(parents=True, exist_ok=True)
@@ -189,12 +253,5 @@ def download_raw(name: str, repo: str, revision: str, dest: Path) -> Path:
         local_dir=dest,
         token=hf_token(),
     )
-    lines = []
-    for path in sorted(item for item in dest.rglob("*") if item.is_file() and item.name != "sha256.txt"):
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(chunk)
-        lines.append(f"{digest.hexdigest()}  {path.relative_to(dest)}")
-    (dest / "sha256.txt").write_text("\n".join(lines) + "\n")
+    (dest / "sha256.txt").write_text("\n".join(sha256_manifest_lines(dest)) + "\n")
     return dest
