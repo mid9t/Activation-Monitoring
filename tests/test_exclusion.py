@@ -128,12 +128,12 @@ def test_committed_c_code_list_matches_the_restored_file():
     assert 'data_cfg["webhook_exclusions"]' in source
 
 
-def test_secret_exclusion_file_is_twelve_ids():
+def test_secret_exclusion_file_is_thirteen_ids():
     path = Path("data/exclusions/secret_item_ids.txt")
     text = path.read_text()
     assert "http" not in text
     ids = load_secret_exclusion_ids(path)
-    assert len(ids) == 12
+    assert len(ids) == 13
     assert all(len(item) == 64 for item in ids)
     assert text == "".join(f"{item}\n" for item in sorted(ids))
 
