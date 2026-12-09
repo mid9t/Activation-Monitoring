@@ -21,7 +21,7 @@ Every box must be ticked at the tagged commit.
 These are implementation tasks, not pre-registered choices: the rules they implement are fixed in this file. Stage 04 does not run until both are done. Because this file is not edited after the tag, these boxes stay unticked; completion is recorded as a dated amendment at the end of this file.
  
 - [ ] `src/amon/probe/train.py` selects by weighted error, as section 7 specifies. It currently selects by GroupKFold AUROC.
-- [ ] `src/amon/memo.py` emits this file's text as tagged, so a regenerated draft matches it. It still emits the previous draft. The stage 01 build ran the previous memo.py, so `processed/reports/gate1_memo.draft.md` carries the previous prose; section 17 checks only its split hashes.
+- [ ] `src/amon/memo.py` checks that the section 4 counts, the total, and the section 17 build commit, `items.parquet` SHA-256 and split hashes match the final build's outputs, and fails on any difference. It no longer writes the memo's prose; this file is the only source of it. The stage 01 build ran the previous memo.py, so `processed/reports/gate1_memo.draft.md` carries the previous prose; section 17 checks only its split hashes.
 
 ## 1. Question and scope
  
