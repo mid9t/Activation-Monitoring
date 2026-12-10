@@ -305,7 +305,7 @@ def test_modal_client_is_pinned_and_recorded(fx):
 def test_hf_secret_name_and_key():
     from amon.cache.modal_app import HF_SECRET, HF_SECRET_KEY
 
-    assert (HF_SECRET, HF_SECRET_KEY) == ("huggingface", "HF_TOKEN")
+    assert (HF_SECRET, HF_SECRET_KEY) == ("huggingface-secret", "HF_TOKEN")
     source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
     assert "modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])" in source
     assert 'os.environ["HF_TOKEN"]' not in source and "environ.get(\"HF_TOKEN" not in source
