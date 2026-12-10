@@ -1,6 +1,33 @@
-layers: [8, 12, 16, 20, 24]      # L = output of block L = hidden_states[L]
-positions: [last, mean]          # mean = real tokens after <|begin_of_text|>
-dtype_store: float16
-token_budget_per_batch: 32000    # 80 GB GPU; lower on the Mac
+# Step 02 activation cache. Design: docs/Step 02 design activation caching.md.
+# Memo section 7 governs the layers and the stored dtype.
+layers: [8, 12, 16, 20, 24]      # hidden_states[L] = output of block L, before the final norm; 0 is the embeddings
+vectors: [last, mean]            # last = position n-1; mean = positions 1 to n-1, summed in float32
+turn_readings: true              # one vector per layer at each turn_read_positions entry (D4)
+compute_dtype: bfloat16          # D2
+dtype_store: float16             # memo section 7 "in float16", read as the stored dtype (D2)
+attention: sdpa
+padding: right                   # positions 0 to n-1 (D5)
+deterministic: true
+token_budget_per_batch: 32768    # padded tokens per batch; tuned in the smoke test
+max_tokens_single_turn: 2048
+max_tokens_multi_turn: 8192
+bos_id: 128000                   # <|begin_of_text|>; the job loads no tokenizer
+gpu: "H100!"                     # the "!" stops Modal from moving the job to an H200
+timeout_hours: 6
+seed: 20261026
+salts:
+  verify: cache_verify
+  verify_mt: cache_verify_mt
+  smoke: cache_smoke
 verify_n: 200
+verify_min_per_split: 8
+verify_n_multiturn: 16
+verify_n_longest: 4
 verify_min_cosine: 0.999
+smoke_rows_per_split: 500
+build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+model_key: llama3-8b-instruct@8afb486
+# Output roots. Never under processed/, raw/ or prereg/.
+output_root: ${AMON_DATA}/cache
+inputs_root: ${AMON_DATA}/cache_inputs
+reports_dir: ${AMON_DATA}/reports/step02
