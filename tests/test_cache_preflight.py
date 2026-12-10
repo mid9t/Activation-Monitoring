@@ -32,7 +32,8 @@ def test_fixture_build_passes(fx):
     assert report["totals"]["rows"] == 12
     assert report["totals"]["readings_by_kind"] == {"final": 2, "within_request": 2, "conversation_turn": 1}
     assert report["checks"][0]["amendments_added"] == ["prereg/amendments/2026-12-09-step02.md"]
-    assert report["checks"][3]["matched"] == 8
+    assert report["checks"][3]["name"] == "build_hash_list" and report["checks"][3]["entries"] == 15
+    assert report["checks"][4]["matched"] == 8
 
 
 def test_refuses_changed_ids_file(fx):
@@ -154,3 +155,26 @@ def test_container_preflight_closes_the_chain(fx, monkeypatch):
     path.write_bytes(bytes(raw))
     with pytest.raises(PreflightError, match="does not hash"):
         run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA H100", data_root=fx.data, outputs=outputs)
+
+
+def test_refuses_missing_build_hash_list(fx):
+    (fx.processed / "sha256.txt").unlink()
+    checks = _failed(fx)
+    assert not checks["3b"]["pass"]
+
+
+def test_refuses_file_that_differs_from_build_hash_list(fx):
+    manifest = fx.processed / "manifest.json"
+    manifest.write_text(manifest.read_text() + " ")
+    checks = _failed(fx)
+    assert any("manifest.json" in p for p in checks["3b"]["problems"])
+    assert checks["3"]["pass"]
+
+
+def test_refuses_hash_list_that_disagrees_with_amendment(fx):
+    path = fx.processed / "sha256.txt"
+    lines = path.read_text().splitlines()
+    lines = [("0" * 64 + "  input_ids/train.npy") if line.endswith("input_ids/train.npy") else line for line in lines]
+    path.write_text("\n".join(lines) + "\n")
+    checks = _failed(fx)
+    assert any("processed/sha256.txt's train.npy" in p for p in checks["4"]["problems"])

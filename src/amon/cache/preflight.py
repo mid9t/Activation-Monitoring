@@ -115,6 +115,39 @@ def check_build_manifest(manifest_path: Path, build_commit: str) -> dict:
     return _result(3, "build_manifest", problems, commit=git.get("commit"), dirty=git.get("dirty"))
 
 
+def read_hash_list(path: Path) -> dict[str, str]:
+    """`<sha256>  <relative path>` lines, as shasum -a 256 writes them."""
+    entries = {}
+    for line in Path(path).read_text().splitlines():
+        if line.strip():
+            digest, name = line.split(maxsplit=1)
+            entries[name.strip().lstrip("*")] = digest
+    return entries
+
+
+def check_build_hash_list(processed: Path, splits: list[str]) -> dict:
+    """processed/sha256.txt, the build's file-hash list: every listed file matches,
+    and it lists every file step 02 reads."""
+    path = Path(processed) / "sha256.txt"
+    if not path.is_file():
+        return _result("3b", "build_hash_list", [f"{path} is missing"])
+    entries = read_hash_list(path)
+    problems = []
+    for name, digest in sorted(entries.items()):
+        target = Path(processed) / name
+        if not target.is_file():
+            problems.append(f"listed file {name} is missing")
+        elif sha256_file(target) != digest:
+            problems.append(f"{name} does not match processed/sha256.txt")
+    needed = ["items.parquet", "tokens.parquet", "manifest.json"]
+    needed += [f"splits/{split}.ids" for split in splits]
+    needed += [f"input_ids/{split}{suffix}" for split in splits for suffix in (".npy", ".offsets.npy")]
+    missing = [name for name in needed if name not in entries]
+    if missing:
+        problems.append(f"processed/sha256.txt does not list {missing[:5]}")
+    return _result("3b", "build_hash_list", problems, entries=len(entries), sha256=sha256_file(path))
+
+
 # --- check 4 -----------------------------------------------------------------
 
 
@@ -126,8 +159,14 @@ def amendment_hashes(repo: Path, rel: str) -> dict[str, str]:
     return {name: digest for digest, name in HASH_LINE_RE.findall(out.stdout)}
 
 
-def check_input_ids_hashes(input_ids_dir: Path, expected: dict[str, str], splits: list[str], source: str) -> dict:
+def check_input_ids_hashes(
+    input_ids_dir: Path, expected: dict[str, str], splits: list[str], source: str, build_list: dict[str, str] | None = None
+) -> dict:
     problems = []
+    if build_list is not None:
+        for name, digest in sorted(expected.items()):
+            if build_list.get(f"input_ids/{name}") != digest:
+                problems.append(f"processed/sha256.txt's {name} differs from {source}")
     want = {f"{split}{suffix}" for split in splits for suffix in (".npy", ".offsets.npy")}
     if set(expected) != want:
         problems.append(f"{source} pins {len(expected)} files; expected the {len(want)} for {len(splits)} splits")
@@ -374,8 +413,10 @@ def run_mac_preflight(
     checks: list[dict] = [check_prereg(repo)]
     checks.append(check_split_hashes(processed / "splits", memo["splits"], processed / "items.parquet", memo["items_sha256"]))
     checks.append(check_build_manifest(processed / "manifest.json", memo["build_commit"]))
+    checks.append(check_build_hash_list(processed, splits))
+    build_list = read_hash_list(processed / "sha256.txt") if (processed / "sha256.txt").is_file() else {}
     pinned = amendment_hashes(repo, cfg["input_ids_amendment"])
-    checks.append(check_input_ids_hashes(processed / "input_ids", pinned, splits, cfg["input_ids_amendment"]))
+    checks.append(check_input_ids_hashes(processed / "input_ids", pinned, splits, cfg["input_ids_amendment"], build_list))
 
     items = read_step02(processed / "items.parquet", splits).set_index("item_id")
     tokens_frame = read_step02(processed / "tokens.parquet", splits)
@@ -535,6 +576,7 @@ def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo,
     for name, digest in pinned.items():
         if files[f"input_ids/{name}"] != digest:
             raise PreflightError(f"copied {name} does not hash to the amendment value")
+    by_id = {str(c.get("check", c.get("name"))): c for c in report["checks"]}
     expected = {
         "build_commit": memo["build_commit"],
         "ids_sha256_memo": memo["splits"],
@@ -549,9 +591,10 @@ def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo,
             "git": report["git"],
             "timestamp": report["timestamp"],
             "checks": {str(c.get("check", c.get("name"))): c["pass"] for c in report["checks"]},
-            "check1": {k: report["checks"][0].get(k) for k in ("tag_commit", "amendments_added", "pass")},
-            "check2_items_sha256": report["checks"][1].get("items_sha256"),
-            "check3": {k: report["checks"][2].get(k) for k in ("commit", "dirty", "pass")},
+            "check1": {k: by_id["1"].get(k) for k in ("tag_commit", "amendments_added", "pass")},
+            "check2_items_sha256": by_id["2"].get("items_sha256"),
+            "check3": {k: by_id["3"].get(k) for k in ("commit", "dirty", "pass")},
+            "check3b": {k: by_id["3b"].get(k) for k in ("entries", "sha256", "pass")},
         },
     }
     _write_json(inputs_dir / "expected.json", expected)

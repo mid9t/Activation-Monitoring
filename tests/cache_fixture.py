@@ -93,6 +93,10 @@ def build(tmp: Path, seed: int = 0) -> SimpleNamespace:
     pd.DataFrame(items).to_parquet(processed / "items.parquet", index=False)
     pd.DataFrame(toks).to_parquet(processed / "tokens.parquet", index=False)
     (processed / "manifest.json").write_text(json.dumps({"git": {"commit": BUILD, "dirty": False, "error": None}}))
+    listed = sorted(path for path in processed.rglob("*") if path.is_file())
+    (processed / "sha256.txt").write_text(
+        "".join(f"{sha256_file(path)}  {path.relative_to(processed).as_posix()}\n" for path in listed)
+    )
 
     repo = tmp / "repo"
     (repo / "prereg" / "amendments").mkdir(parents=True)
