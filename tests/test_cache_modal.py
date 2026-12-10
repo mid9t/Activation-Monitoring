@@ -1,5 +1,7 @@
 """T5: the Modal job refuses a non-H100 before the model loads, and the local
 CPU entrypoint runs the same code as amon.cache.extract."""
+import os
+import re
 
 import ast
 import importlib.util
@@ -309,3 +311,56 @@ def test_hf_secret_name_and_key():
     source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
     assert "modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])" in source
     assert 'os.environ["HF_TOKEN"]' not in source and "environ.get(\"HF_TOKEN" not in source
+
+
+def test_module_loads_as_a_single_file_outside_the_repo(tmp_path):
+    """Modal loads the entrypoint as /root/modal_app.py, with no repo around it (the IndexError of
+    the first weights run). Load a copy from a shallow folder, with the lock where the image puts it."""
+    import shutil
+    import subprocess
+    import sys
+
+    from amon.cache import modal_app
+
+    single = tmp_path / "modal_app.py"
+    shutil.copy(ROOT / "src" / "amon" / "cache" / "modal_app.py", single)
+    assert modal_app.repo_root(single) is None
+    assert modal_app.lock_path(single) == modal_app.CONTAINER_LOCK
+    assert modal_app.repo_root(ROOT / "src" / "amon" / "cache" / "modal_app.py") == ROOT
+    shallow = Path("/") / single.name
+    assert modal_app.repo_root(shallow) is None  # /root/modal_app.py has only 2 parents
+    try:
+        import modal  # noqa: F401
+    except ImportError:
+        return
+    code = (
+        "import runpy, amon.cache.modal_app as m;"
+        f"m.CONTAINER_LOCK = __import__('pathlib').Path({str(ROOT / 'requirements.lock')!r});"
+        f"g = runpy.run_path({str(single)!r}, init_globals={{'__name__': 'single'}});"
+        "print(g['_LOCK'], g['app'].name, sorted(g['app'].registered_functions))"
+    )
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=tmp_path)
+    # runpy re-executes the file, which reads its own CONTAINER_LOCK (/root/requirements.lock).
+    # On the Mac that file is absent, so the run must fail only there, not on parents[3].
+    assert "IndexError" not in out.stderr, out.stderr
+    assert "No such file or directory: '/root/requirements.lock'" in out.stderr, out.stderr
+
+
+def test_import_check_covers_the_job_and_records_versions():
+    from amon.cache.modal_app import IMPORT_CHECK_MODULES, import_check
+
+    modules, _third = _job_import_closure()
+    assert modules - {"amon", "amon.cache"} <= set(IMPORT_CHECK_MODULES), modules - set(IMPORT_CHECK_MODULES)
+    result = import_check()
+    assert result["modules"] == list(IMPORT_CHECK_MODULES)
+    assert {"python", "torch", "torch_cuda", "transformers", "numpy", "huggingface_hub"} <= set(result["environment"])
+
+
+def test_every_modal_function_has_no_retries():
+    source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
+    decorators = re.findall(r"@app\.function\((.*?)\)\n    def (\w+)", source, flags=re.S)
+    names = {name for _args, name in decorators}
+    assert names == {"download_weights", "container_import_check", "cpu_preflight", "cache_job"}
+    for args, name in decorators:
+        assert "retries=0" in args, name

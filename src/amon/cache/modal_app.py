@@ -96,6 +96,42 @@ def torch_cuda_available() -> bool:
     return bool(torch.cuda.is_available())
 
 
+CONTAINER_LOCK = Path("/root/requirements.lock")  # the image copies the lock here
+# Every amon module the job imports, checked in a CPU container before any download or GPU.
+IMPORT_CHECK_MODULES = (
+    "amon.cache.config", "amon.cache.draws", "amon.cache.extract", "amon.cache.manifest",
+    "amon.cache.modal_app", "amon.cache.preflight", "amon.cache.reads", "amon.cache.verify",
+    "amon.config", "amon.guard", "amon.provenance", "amon.splits",
+    "torch", "transformers", "numpy", "pandas", "pyarrow", "yaml", "huggingface_hub",
+)
+
+
+def repo_root(module_file) -> Path | None:
+    """The repo root when this file sits at <repo>/src/amon/cache/modal_app.py; None when Modal
+    has loaded it as a single file (/root/modal_app.py in the container)."""
+    here = Path(module_file).resolve()
+    if len(here.parents) < 4:
+        return None
+    root = here.parents[3]
+    return root if (root / "requirements.lock").is_file() and (root / "src" / "amon").is_dir() else None
+
+
+def lock_path(module_file) -> Path:
+    root = repo_root(module_file)
+    return root / "requirements.lock" if root is not None else CONTAINER_LOCK
+
+
+def import_check() -> dict:
+    """Import every module the job uses; return the environment versions and the modules imported."""
+    import importlib
+
+    imported = []
+    for name in IMPORT_CHECK_MODULES:
+        importlib.import_module(name)
+        imported.append(name)
+    return {"modules": imported, "environment": environment_versions(), "image_id": os.environ.get("MODAL_IMAGE_ID")}
+
+
 def require_h100(gpu_name: str) -> None:
     result = check_machine(gpu_name)
     if not result["pass"]:
@@ -338,24 +374,28 @@ except ImportError:  # the Mac venv has no modal; tests import run_job without i
     modal = None
 
 if modal is not None:
-    _ROOT = Path(__file__).resolve().parents[3]
+    # Locally _ROOT is the repo. In the container Modal loads this file as /root/modal_app.py, so
+    # there is no repo around it: the local_* paths below are only read when building locally,
+    # and the lock is read from the copy the image holds.
+    _ROOT = repo_root(__file__) or Path("/root/repo")
+    _LOCK = lock_path(__file__)
 
     def _locked_modal() -> str:
-        return locked_version(_ROOT / "requirements.lock", "modal")
+        return locked_version(_LOCK, "modal")
     app = modal.App("amon-step02-cache")
     data_volume = modal.Volume.from_name(DATA_VOLUME, create_if_missing=True)
     hf_volume = modal.Volume.from_name("amon-hf", create_if_missing=True)
     image = (
         modal.Image.debian_slim(python_version=IMAGE_PYTHON)
         .add_local_file(str(_ROOT / "requirements.lock"), "/root/requirements.lock", copy=True)
-        .pip_install(*image_requirements(_ROOT / "requirements.lock"), extra_options="-c /root/requirements.lock")
+        .pip_install(*image_requirements(_LOCK), extra_options="-c /root/requirements.lock")
         .env({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/root/repo/src", "HF_HUB_OFFLINE": "1"})
         .add_local_dir(str(_ROOT / "src"), "/root/repo/src")
         .add_local_dir(str(_ROOT / "configs"), "/root/repo/configs")
     )
 
     @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])],
-                  cpu=4, memory=16384, timeout=2 * 3600)
+                  cpu=4, memory=16384, timeout=2 * 3600, retries=0)
     def download_weights() -> str:
         from huggingface_hub import snapshot_download
 
@@ -363,6 +403,10 @@ if modal is not None:
         path = snapshot_download(REPO_ID, revision=REVISION, cache_dir=str(VOLUME_HF), allow_patterns=WEIGHT_PATTERNS)
         hf_volume.commit()
         return path
+
+    @app.function(image=image, cpu=2, memory=8192, timeout=900, retries=0)
+    def container_import_check() -> dict:
+        return import_check()
 
     def _container_env(commit: str) -> dict:
         os.environ["AMON_GIT_COMMIT"] = commit
@@ -405,6 +449,9 @@ if modal is not None:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         if modal.__version__ != _locked_modal():
             raise SystemExit(f"modal client {modal.__version__} != requirements.lock pin {_locked_modal()}")
+        if mode == "imports":
+            print(json.dumps(container_import_check.remote(), indent=2))
+            return
         if mode == "weights":
             print(download_weights.remote())
             return
