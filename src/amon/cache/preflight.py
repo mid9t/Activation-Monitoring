@@ -333,13 +333,26 @@ def check_tree_and_outputs(repo: Path | None, outputs: list[Path], data_root: Pa
 # --- check 9 -----------------------------------------------------------------
 
 
-def check_machine(gpu_name: str, image_id: str | None = None, smoke_image_id: str | None = None) -> dict:
+def check_machine(
+    gpu_name: str | None,
+    image_id: str | None = None,
+    smoke_image_id: str | None = None,
+    *,
+    cpu_image_id: str | None = None,
+    require_image: bool = False,
+) -> dict:
+    """Check 9. `gpu_name=None` is the CPU stage: the image part only, before any GPU starts."""
     problems = []
-    if "H100" not in str(gpu_name):
+    if gpu_name is not None and "H100" not in str(gpu_name):
         problems.append(f"GPU is {gpu_name!r}, not an H100")
+    if require_image and not image_id:
+        problems.append("MODAL_IMAGE_ID is not set in the container")
     if smoke_image_id is not None and image_id != smoke_image_id:
         problems.append(f"image {image_id} != smoke test image {smoke_image_id}")
-    return _result(9, "machine", problems, gpu=gpu_name, image_id=image_id)
+    if cpu_image_id is not None and image_id != cpu_image_id:
+        problems.append(f"image {image_id} != CPU preflight image {cpu_image_id}")
+    stage = "cpu" if gpu_name is None else "gpu"
+    return _result(9, "machine", problems, stage=stage, gpu=gpu_name, image_id=image_id)
 
 
 # --- tokenizer files (Mac only) ------------------------------------------------
@@ -622,13 +635,21 @@ def run_container_preflight(
     outputs: list[Path],
     image_id: str | None = None,
     smoke_image_id: str | None = None,
+    cpu_image_id: str | None = None,
+    stage: str | None = None,
 ) -> dict:
     """Close the Mac-to-container chain before the model loads.
 
     Every uploaded file must hash to expected.json, the .ids files must also equal
     the memo hashes it carries, and checks 5 to 7 rerun on the uploaded arrays.
-    `gpu_name=None` is the local CPU entrypoint: check 9 is recorded as skipped.
+    `stage` is "local" (the CPU entrypoint: check 9 skipped), "cpu" (a Modal CPU
+    container before any GPU starts: check 9's image part) or "gpu" (the H100 name,
+    the image set, equal to the CPU stage's and, for the full run, to the smoke
+    test's). It defaults to "gpu" when `gpu_name` is given and "local" otherwise.
     """
+    stage = stage or ("gpu" if gpu_name is not None else "local")
+    if stage not in ("local", "cpu", "gpu"):
+        raise ValueError(f"unknown preflight stage {stage!r}")
     inputs_dir = Path(inputs_dir)
     expected = json.loads((inputs_dir / "expected.json").read_text())
     problems = []
@@ -664,13 +685,16 @@ def run_container_preflight(
         checks.extend(_merge_row_checks(row_checks))
     state = git_state()
     checks.append(check_tree_and_outputs(None, outputs, data_root, state=state))
-    if gpu_name is None:
-        checks.append(_result(9, "machine", [], skipped="local CPU run; check 9 runs on Modal only"))
+    if stage == "local":
+        checks.append(_result(9, "machine", [], stage="local", skipped="local CPU run; check 9 runs on Modal only"))
+    elif stage == "cpu":
+        checks.append(check_machine(None, image_id, smoke_image_id, require_image=True))
     else:
-        checks.append(check_machine(gpu_name, image_id, smoke_image_id))
+        checks.append(check_machine(gpu_name, image_id, smoke_image_id, cpu_image_id=cpu_image_id, require_image=True))
     passed = all(check["pass"] for check in checks)
     report = {
         "mode": "container",
+        "stage": stage,
         "pass": passed,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "expected_json_sha256": sha256_file(inputs_dir / "expected.json"),

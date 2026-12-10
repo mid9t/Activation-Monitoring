@@ -1,8 +1,12 @@
 """Step 02 on Modal: one H100! container, bf16 compute, float16 storage.
 
     modal run src/amon/cache/modal_app.py --mode weights     # CPU: weights into Volume amon-hf
-    modal run src/amon/cache/modal_app.py --mode smoke       # H100!: 500 rows per split (cache_smoke)
+    modal run src/amon/cache/modal_app.py --mode smoke       # CPU check 9, then H100!: 500 rows per split
     modal run src/amon/cache/modal_app.py --mode full --smoke-image-id im-...
+
+Smoke and full runs start with a CPU container on the same image: it checks the
+uploaded files, checks 5 to 8 and check 9's image part (MODAL_IMAGE_ID set; for the
+full run, equal to the smoke test's). No GPU starts unless it passes.
 
 `run_job` is the job itself. The Modal function and the local CPU entrypoint
 (scripts/02_cache_activations.py local) both call it. It checks the GPU name,
@@ -34,6 +38,7 @@ REPO_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
 REVISION = "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2"
 IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "safetensors", "huggingface_hub")
 WEIGHT_PATTERNS = ["config.json", "generation_config.json", "model*.safetensors", "model.safetensors.index.json"]
+DATA_VOLUME = "amon-data-c9c2c6e"
 VOLUME_DATA_ROOT = Path("/vol")
 VOLUME_HF = Path("/hf")
 GPU_USD_PER_HOUR = 4.29
@@ -138,6 +143,7 @@ def run_job(
     limit: int = 0,
     image_id: str | None = None,
     smoke_image_id: str | None = None,
+    cpu_image_id: str | None = None,
     after_split=None,
     pad_id: int = 0,
 ) -> dict:
@@ -149,7 +155,7 @@ def run_job(
     out_dir = Path(out_dir)
     preflight = run_container_preflight(
         inputs_dir, cfg=cfg, gpu_name=gpu_name, data_root=data_root,
-        outputs=[out_dir], image_id=image_id, smoke_image_id=smoke_image_id,
+        outputs=[out_dir], image_id=image_id, smoke_image_id=smoke_image_id, cpu_image_id=cpu_image_id,
     )
     expected_splits = json.loads((Path(inputs_dir) / "expected.json").read_text())["ids_sha256_memo"]
     table = read_step02(Path(inputs_dir) / "cache_inputs.parquet", expected_splits)
@@ -194,6 +200,8 @@ def run_job(
         "expected_json_sha256": sha256_file(Path(inputs_dir) / "expected.json"),
         "mac_preflight": preflight["mac_preflight"],
         "container_preflight": {str(c["check"]): c["pass"] for c in preflight["checks"]},
+        "cpu_image_id": cpu_image_id,
+        "image_id": image_id,
         "model": {"repo": REPO_ID, "revision": REVISION, "layers": layers, "vectors": ["last", "mean"],
                   "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
                   "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
@@ -221,6 +229,23 @@ def run_job(
     return record
 
 
+def cpu_stage(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, image_id: str | None,
+              smoke_image_id: str | None = None) -> dict:
+    """The checks a CPU container can run before any GPU starts, check 9's image part included."""
+    return run_container_preflight(
+        inputs_dir, cfg=cfg, gpu_name=None, data_root=data_root, outputs=[Path(out_dir)],
+        image_id=image_id, smoke_image_id=smoke_image_id, stage="cpu",
+    )
+
+
+def _volume_paths(cfg: dict, commit: str, limit: int) -> tuple[Path, Path]:
+    build = str(cfg["build_commit"])[:7]
+    inputs_dir = VOLUME_DATA_ROOT / "inputs" / build
+    if limit:
+        return inputs_dir, VOLUME_DATA_ROOT / "cache" / "smoke" / cfg["model_key"] / build / commit[:7]
+    return inputs_dir, VOLUME_DATA_ROOT / "cache" / cfg["model_key"] / build
+
+
 # --- Modal objects, defined only where modal is installed --------------------------------
 
 try:
@@ -231,7 +256,7 @@ except ImportError:  # the Mac venv has no modal; tests import run_job without i
 if modal is not None:
     _ROOT = Path(__file__).resolve().parents[3]
     app = modal.App("amon-step02-cache")
-    data_volume = modal.Volume.from_name("amon-data", create_if_missing=True)
+    data_volume = modal.Volume.from_name(DATA_VOLUME, create_if_missing=True)
     hf_volume = modal.Volume.from_name("amon-hf", create_if_missing=True)
     image = (
         modal.Image.debian_slim(python_version="3.11")
@@ -251,25 +276,32 @@ if modal is not None:
         hf_volume.commit()
         return path
 
-    @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=6 * 3600, retries=0,
-                  volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
-    def cache_job(commit: str, limit: int = 0, smoke_image_id: str = "") -> dict:
+    def _container_env(commit: str) -> dict:
         os.environ["AMON_GIT_COMMIT"] = commit
         os.environ["AMON_GIT_DIRTY"] = "0"
         os.environ["AMON_DATA"] = str(VOLUME_DATA_ROOT)
-        cfg = load_cache_config(Path("/root/repo/configs/cache.yaml"))
-        build = str(cfg["build_commit"])[:7]
-        inputs_dir = VOLUME_DATA_ROOT / "inputs" / build
-        if limit:
-            out_dir = VOLUME_DATA_ROOT / "cache" / "smoke" / cfg["model_key"] / build / commit[:7]
-        else:
-            out_dir = VOLUME_DATA_ROOT / "cache" / cfg["model_key"] / build
-        name = cuda_gpu_name()
+        return load_cache_config(Path("/root/repo/configs/cache.yaml"))
+
+    @app.function(image=image, cpu=2, memory=8192, timeout=1800, retries=0,
+                  volumes={str(VOLUME_DATA_ROOT): data_volume})
+    def cpu_preflight(commit: str, limit: int = 0, smoke_image_id: str = "") -> dict:
+        cfg = _container_env(commit)
+        inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
+        report = cpu_stage(inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
+                           image_id=os.environ.get("MODAL_IMAGE_ID"), smoke_image_id=smoke_image_id or None)
+        return {"image_id": os.environ.get("MODAL_IMAGE_ID"), "checks": {str(c["check"]): c["pass"] for c in report["checks"]}}
+
+    @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=6 * 3600, retries=0,
+                  volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
+    def cache_job(commit: str, limit: int, cpu_image_id: str, smoke_image_id: str = "") -> dict:
+        cfg = _container_env(commit)
+        inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
         record = run_job(
             inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
             model_loader=lambda: load_monitored(VOLUME_HF, max(cfg["layers"])),
-            gpu_name=name, limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
-            smoke_image_id=smoke_image_id or None, after_split=lambda _split: data_volume.commit(),
+            gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
+            smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id,
+            after_split=lambda _split: data_volume.commit(),
         )
         data_volume.commit()
         return record
@@ -282,12 +314,15 @@ if modal is not None:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         if mode == "weights":
             print(download_weights.remote())
-        elif mode == "smoke":
+            return
+        if mode == "smoke":
             rows = limit or int(load_yaml(_ROOT / "configs" / "cache.yaml")["smoke_rows_per_split"])
-            print(json.dumps(cache_job.remote(commit, rows), indent=2, default=str))
         elif mode == "full":
             if not smoke_image_id:
                 raise SystemExit("--smoke-image-id is required: the full run must use the smoke test's image")
-            print(json.dumps(cache_job.remote(commit, 0, smoke_image_id), indent=2, default=str))
+            rows = 0
         else:
             raise SystemExit(f"unknown mode {mode}")
+        stage = cpu_preflight.remote(commit, rows, smoke_image_id)
+        print(json.dumps(stage, indent=2))
+        print(json.dumps(cache_job.remote(commit, rows, stage["image_id"], smoke_image_id), indent=2, default=str))

@@ -12,7 +12,7 @@ import pytest
 
 from cache_fixture import build, cfg_for, run_mac
 from amon.cache.extract import cache_split
-from amon.cache.modal_app import image_requirements, run_job
+from amon.cache.modal_app import DATA_VOLUME, cpu_stage, image_requirements, run_job
 from amon.cache.preflight import PreflightError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,3 +136,41 @@ def test_make_cache_runs_the_preflight_with_src_on_the_path():
     text = (ROOT / "Makefile").read_text()
     recipe = text.split("\ncache:\n", 1)[1].split("\n\n", 1)[0].strip()
     assert recipe == "PYTHONPATH=src $(PY) scripts/02_cache_activations.py preflight"
+
+
+def _boom():
+    raise AssertionError("the model must not load")
+
+
+def test_cpu_stage_evaluates_check_9_image_before_any_gpu(fx):
+    cfg = cfg_for(fx.data)
+    kw = dict(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "s", data_root=fx.data, cfg=cfg)
+    with pytest.raises(PreflightError, match="MODAL_IMAGE_ID is not set"):
+        cpu_stage(image_id=None, **kw)
+    with pytest.raises(PreflightError, match="smoke test image"):
+        cpu_stage(image_id="im-2", smoke_image_id="im-1", **kw)
+    report = cpu_stage(image_id="im-1", **kw)
+    nine = next(c for c in report["checks"] if c["check"] == 9)
+    assert report["stage"] == "cpu" and nine["stage"] == "cpu" and nine["pass"] and nine["gpu"] is None
+
+
+def test_gpu_stage_requires_the_cpu_stage_image(fx):
+    kw = dict(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "g",
+              data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom, gpu_name="NVIDIA H100 80GB HBM3")
+    with pytest.raises(PreflightError, match="CPU preflight image"):
+        run_job(image_id="im-2", cpu_image_id="im-1", **kw)
+    with pytest.raises(PreflightError, match="MODAL_IMAGE_ID is not set"):
+        run_job(image_id=None, cpu_image_id="im-1", **kw)
+
+
+def test_entrypoint_runs_cpu_preflight_before_the_gpu_job():
+    tree = ast.parse((ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text())
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    cpu_kw = {k.arg for k in funcs["cpu_preflight"].decorator_list[0].keywords}
+    assert "gpu" not in cpu_kw
+    calls = [n for n in ast.walk(funcs["main"]) if isinstance(n, ast.Call)]
+    cpu_line = min(n.lineno for n in calls if ast.unparse(n.func) == "cpu_preflight.remote")
+    gpu_calls = [n for n in calls if ast.unparse(n.func) == "cache_job.remote"]
+    assert len(gpu_calls) == 1 and gpu_calls[0].lineno > cpu_line
+    assert "stage['image_id']" in ast.unparse(gpu_calls[0])
+    assert DATA_VOLUME == "amon-data-c9c2c6e"

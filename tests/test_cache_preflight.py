@@ -142,7 +142,8 @@ def test_container_preflight_closes_the_chain(fx, monkeypatch):
     monkeypatch.setenv("AMON_GIT_COMMIT", "a" * 40)
     monkeypatch.setenv("AMON_GIT_DIRTY", "0")
     outputs = [fx.data / "cache" / "x"]
-    report = run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA H100 80GB HBM3", data_root=fx.data, outputs=outputs)
+    report = run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA H100 80GB HBM3", data_root=fx.data,
+                                     outputs=outputs, image_id="im-1")
     assert report["pass"] and report["mac_preflight"]["check2_items_sha256"]
     with pytest.raises(PreflightError, match="not an H100"):
         run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA A100-SXM4-80GB", data_root=fx.data, outputs=outputs)
@@ -154,7 +155,7 @@ def test_container_preflight_closes_the_chain(fx, monkeypatch):
     raw[-1] ^= 1
     path.write_bytes(bytes(raw))
     with pytest.raises(PreflightError, match="does not hash"):
-        run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA H100", data_root=fx.data, outputs=outputs)
+        run_container_preflight(inputs, cfg=cfg, gpu_name="NVIDIA H100", data_root=fx.data, outputs=outputs, image_id="im-1")
 
 
 def test_refuses_missing_build_hash_list(fx):
