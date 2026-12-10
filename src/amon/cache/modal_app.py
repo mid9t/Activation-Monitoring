@@ -1,0 +1,293 @@
+"""Step 02 on Modal: one H100! container, bf16 compute, float16 storage.
+
+    modal run src/amon/cache/modal_app.py --mode weights     # CPU: weights into Volume amon-hf
+    modal run src/amon/cache/modal_app.py --mode smoke       # H100!: 500 rows per split (cache_smoke)
+    modal run src/amon/cache/modal_app.py --mode full --smoke-image-id im-...
+
+`run_job` is the job itself. The Modal function and the local CPU entrypoint
+(scripts/02_cache_activations.py local) both call it. It checks the GPU name,
+then every uploaded file against expected.json, before the model loads.
+No tokenizer is loaded and no label or messages column is read.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from amon.cache.config import load_cache_config
+from amon.config import load_yaml
+from amon.cache.draws import smoke_subset
+from amon.cache.extract import cache_split, check_and_cast, forward_reads, pack_batches, truncate
+from amon.cache.preflight import PreflightError, check_machine, run_container_preflight
+from amon.provenance import sha256_file
+
+REPO_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
+REVISION = "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2"
+IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "safetensors", "huggingface_hub")
+WEIGHT_PATTERNS = ["config.json", "generation_config.json", "model*.safetensors", "model.safetensors.index.json"]
+VOLUME_DATA_ROOT = Path("/vol")
+VOLUME_HF = Path("/hf")
+GPU_USD_PER_HOUR = 4.29
+CPU_MEM_USD_PER_HOUR = 0.89
+
+
+def image_requirements(lock: Path) -> list[str]:
+    """Pins for the image, taken from requirements.lock."""
+    pins = dict(re.findall(r"^([A-Za-z0-9_.\-]+)==(\S+)$", Path(lock).read_text(), flags=re.M))
+    missing = [name for name in IMAGE_PACKAGES if name not in pins]
+    if missing:
+        raise RuntimeError(f"requirements.lock has no pin for {missing}")
+    return [f"{name}=={pins[name]}" for name in IMAGE_PACKAGES]
+
+
+def require_h100(gpu_name: str) -> None:
+    result = check_machine(gpu_name)
+    if not result["pass"]:
+        raise PreflightError("; ".join(result["problems"]))
+
+
+def cuda_gpu_name() -> str:
+    import torch
+
+    return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no CUDA device"
+
+
+def load_monitored(cache_dir: Path, max_layer: int, device: str = "cuda"):
+    """bf16, SDPA, eval, deterministic, cut after block `max_layer`. Weights come from the Volume only."""
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    torch.use_deterministic_algorithms(True)
+    model = AutoModelForCausalLM.from_pretrained(
+        REPO_ID,
+        revision=REVISION,
+        cache_dir=str(cache_dir),
+        torch_dtype=torch.bfloat16,
+        attn_implementation="sdpa",
+        local_files_only=True,
+    )
+    base = truncate(model, max_layer)
+    del model
+    return base.to(device).eval()
+
+
+def machine_info() -> dict:
+    import importlib.metadata as metadata
+
+    info: dict = {"versions": {}}
+    for name in ("torch", "transformers", "numpy", "pandas", "modal"):
+        try:
+            info["versions"][name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            info["versions"][name] = None
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader"],
+            capture_output=True, text=True, check=True,
+        )
+        info["nvidia_smi"] = out.stdout.strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        info["nvidia_smi"] = None
+    try:
+        import torch
+
+        info["cuda"] = torch.version.cuda
+    except ImportError:
+        info["cuda"] = None
+    info["cpu_count"] = os.cpu_count()
+    info["image_id"] = os.environ.get("MODAL_IMAGE_ID")
+    return info
+
+
+def determinism_check(base, tokens, offsets, rows, layers: list[int], budget: int, pad_id: int) -> dict:
+    """The first batch of the first split, run twice: the float16 bytes must be identical."""
+    lengths = rows["token_count"].to_numpy(dtype=np.int64)
+    batch = pack_batches(lengths.tolist(), budget)[0]
+    starts = np.asarray(offsets, dtype=np.int64)[rows["row"].to_numpy()]
+    seqs = [np.asarray(tokens[starts[i] : starts[i] + lengths[i]]) for i in batch]
+    reads = [list(rows["read_positions"].iat[i]) for i in batch]
+    digests = []
+    for _ in range(2):
+        out = forward_reads(base, seqs, reads, layers, pad_id=pad_id)
+        blob = b"".join(
+            check_and_cast(out[layer][vector], "determinism")[0].tobytes()
+            for layer in layers
+            for vector in ("last", "mean", "turn")
+        )
+        digests.append(__import__("hashlib").sha256(blob).hexdigest())
+    return {"rows": len(batch), "identical": digests[0] == digests[1], "sha256": digests}
+
+
+def run_job(
+    *,
+    inputs_dir: Path,
+    out_dir: Path,
+    data_root: Path,
+    cfg: dict,
+    model_loader,
+    gpu_name: str | None,
+    limit: int = 0,
+    image_id: str | None = None,
+    smoke_image_id: str | None = None,
+    after_split=None,
+    pad_id: int = 0,
+) -> dict:
+    """Preflight, then cache every split in file-name order. `gpu_name=None` is the
+    local CPU entrypoint, where check 9 is recorded as skipped."""
+    import pandas as pd
+
+    started = time.time()
+    if gpu_name is not None:
+        require_h100(gpu_name)
+    out_dir = Path(out_dir)
+    preflight = run_container_preflight(
+        inputs_dir, cfg=cfg, gpu_name=gpu_name, data_root=data_root,
+        outputs=[out_dir], image_id=image_id, smoke_image_id=smoke_image_id,
+    )
+    table = pd.read_parquet(Path(inputs_dir) / "cache_inputs.parquet")
+    if limit:
+        table = smoke_subset(table, limit, salt=cfg["salts"]["smoke"], seed=int(cfg["seed"]))
+    layers = [int(layer) for layer in cfg["layers"]]
+    budget = int(cfg["token_budget_per_batch"])
+    load_started = time.time()
+    base = model_loader()
+    load_seconds = time.time() - load_started
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if limit:
+        (out_dir / "smoke_ids.txt").write_text("".join(f"{item}\n" for item in table["item_id"]))
+    splits = {}
+    determinism = None
+    for split in sorted(table["split"].unique()):
+        rows = table.loc[table["split"] == split].sort_values("row").reset_index(drop=True)
+        tokens = np.load(Path(inputs_dir) / "input_ids" / f"{split}.npy", mmap_mode="r")
+        offsets = np.load(Path(inputs_dir) / "input_ids" / f"{split}.offsets.npy")
+        if determinism is None:
+            determinism = determinism_check(base, tokens, offsets, rows, layers, budget, pad_id)
+            if not determinism["identical"]:
+                raise RuntimeError("one batch run twice gave different bytes")
+        split_started = time.time()
+        result = cache_split(base, tokens, offsets, rows, out_dir / split, layers=layers, budget=budget, pad_id=pad_id)
+        result["seconds"] = time.time() - split_started
+        result["tokens_per_second"] = result["tokens"] / max(result["seconds"], 1e-9)
+        splits[split] = result
+        if after_split is not None:
+            after_split(split)
+    seconds = time.time() - started
+    hours = seconds / 3600
+    record = {
+        "kind": "smoke" if limit else "full",
+        "started": datetime.fromtimestamp(started, timezone.utc).isoformat(),
+        "seconds": seconds,
+        "model_load_seconds": load_seconds,
+        "gpu_hours": hours if gpu_name is not None else 0.0,
+        "list_cost_usd": round(hours * (GPU_USD_PER_HOUR + CPU_MEM_USD_PER_HOUR), 4) if gpu_name is not None else 0.0,
+        "code": {"commit": os.environ.get("AMON_GIT_COMMIT"), "dirty": os.environ.get("AMON_GIT_DIRTY") == "1"},
+        "build_commit": cfg["build_commit"],
+        "expected_json_sha256": sha256_file(Path(inputs_dir) / "expected.json"),
+        "mac_preflight": preflight["mac_preflight"],
+        "container_preflight": {str(c["check"]): c["pass"] for c in preflight["checks"]},
+        "model": {"repo": REPO_ID, "revision": REVISION, "layers": layers, "vectors": ["last", "mean"],
+                  "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
+                  "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
+                  "deterministic": bool(cfg["deterministic"])},
+        "machine": {"gpu": gpu_name, **machine_info()},
+        "draws": {"seed": int(cfg["seed"]), "salts": cfg["salts"], "smoke_rows_per_split": limit or None,
+                  "smoke_ids_sha256": sha256_file(out_dir / "smoke_ids.txt") if limit else None},
+        "determinism": determinism,
+        "splits": splits,
+        "rows": int(sum(r["rows"] for r in splits.values())),
+        "tokens": int(sum(r["tokens"] for r in splits.values())),
+        "readings": int(sum(r["readings"] for r in splits.values())),
+    }
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            record["peak_gpu_memory_bytes"] = int(torch.cuda.max_memory_allocated())
+    except ImportError:
+        pass
+    runs = out_dir / "runs"
+    runs.mkdir(exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    (runs / f"{record['kind']}-{stamp}.json").write_text(json.dumps(record, indent=2, sort_keys=True, default=str) + "\n")
+    return record
+
+
+# --- Modal objects, defined only where modal is installed --------------------------------
+
+try:
+    import modal
+except ImportError:  # the Mac venv has no modal; tests import run_job without it
+    modal = None
+
+if modal is not None:
+    _ROOT = Path(__file__).resolve().parents[3]
+    app = modal.App("amon-step02-cache")
+    data_volume = modal.Volume.from_name("amon-data", create_if_missing=True)
+    hf_volume = modal.Volume.from_name("amon-hf", create_if_missing=True)
+    image = (
+        modal.Image.debian_slim(python_version="3.11")
+        .pip_install(*image_requirements(_ROOT / "requirements.lock"))
+        .env({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/root/repo/src", "HF_HUB_OFFLINE": "1"})
+        .add_local_dir(str(_ROOT / "src"), "/root/repo/src")
+        .add_local_dir(str(_ROOT / "configs"), "/root/repo/configs")
+    )
+
+    @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name("huggingface")],
+                  cpu=4, memory=16384, timeout=2 * 3600)
+    def download_weights() -> str:
+        from huggingface_hub import snapshot_download
+
+        os.environ.pop("HF_HUB_OFFLINE", None)
+        path = snapshot_download(REPO_ID, revision=REVISION, cache_dir=str(VOLUME_HF), allow_patterns=WEIGHT_PATTERNS)
+        hf_volume.commit()
+        return path
+
+    @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=6 * 3600, retries=0,
+                  volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
+    def cache_job(commit: str, limit: int = 0, smoke_image_id: str = "") -> dict:
+        os.environ["AMON_GIT_COMMIT"] = commit
+        os.environ["AMON_GIT_DIRTY"] = "0"
+        os.environ["AMON_DATA"] = str(VOLUME_DATA_ROOT)
+        cfg = load_cache_config(Path("/root/repo/configs/cache.yaml"))
+        build = str(cfg["build_commit"])[:7]
+        inputs_dir = VOLUME_DATA_ROOT / "inputs" / build
+        if limit:
+            out_dir = VOLUME_DATA_ROOT / "cache" / "smoke" / cfg["model_key"] / build / commit[:7]
+        else:
+            out_dir = VOLUME_DATA_ROOT / "cache" / cfg["model_key"] / build
+        name = cuda_gpu_name()
+        record = run_job(
+            inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
+            model_loader=lambda: load_monitored(VOLUME_HF, max(cfg["layers"])),
+            gpu_name=name, limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
+            smoke_image_id=smoke_image_id or None, after_split=lambda _split: data_volume.commit(),
+        )
+        data_volume.commit()
+        return record
+
+    @app.local_entrypoint()
+    def main(mode: str = "smoke", limit: int = 0, smoke_image_id: str = ""):
+        status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, check=True)
+        if status.stdout.strip():
+            raise SystemExit("commit first: a Modal run must name a clean commit")
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        if mode == "weights":
+            print(download_weights.remote())
+        elif mode == "smoke":
+            rows = limit or int(load_yaml(_ROOT / "configs" / "cache.yaml")["smoke_rows_per_split"])
+            print(json.dumps(cache_job.remote(commit, rows), indent=2, default=str))
+        elif mode == "full":
+            if not smoke_image_id:
+                raise SystemExit("--smoke-image-id is required: the full run must use the smoke test's image")
+            print(json.dumps(cache_job.remote(commit, 0, smoke_image_id), indent=2, default=str))
+        else:
+            raise SystemExit(f"unknown mode {mode}")

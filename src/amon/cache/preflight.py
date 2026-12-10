@@ -585,7 +585,7 @@ def run_container_preflight(
     inputs_dir: Path,
     *,
     cfg: dict,
-    gpu_name: str,
+    gpu_name: str | None,
     data_root: Path,
     outputs: list[Path],
     image_id: str | None = None,
@@ -595,6 +595,7 @@ def run_container_preflight(
 
     Every uploaded file must hash to expected.json, the .ids files must also equal
     the memo hashes it carries, and checks 5 to 7 rerun on the uploaded arrays.
+    `gpu_name=None` is the local CPU entrypoint: check 9 is recorded as skipped.
     """
     inputs_dir = Path(inputs_dir)
     expected = json.loads((inputs_dir / "expected.json").read_text())
@@ -631,7 +632,10 @@ def run_container_preflight(
         checks.extend(_merge_row_checks(row_checks))
     state = git_state()
     checks.append(check_tree_and_outputs(None, outputs, data_root, state=state))
-    checks.append(check_machine(gpu_name, image_id, smoke_image_id))
+    if gpu_name is None:
+        checks.append(_result(9, "machine", [], skipped="local CPU run; check 9 runs on Modal only"))
+    else:
+        checks.append(check_machine(gpu_name, image_id, smoke_image_id))
     passed = all(check["pass"] for check in checks)
     report = {
         "mode": "container",

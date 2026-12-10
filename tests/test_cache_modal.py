@@ -1,0 +1,118 @@
+"""T5: the Modal job refuses a non-H100 before the model loads, and the local
+CPU entrypoint runs the same code as amon.cache.extract."""
+
+import ast
+import importlib.util
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from cache_fixture import build, cfg_for, run_mac
+from amon.cache.extract import cache_split
+from amon.cache.modal_app import image_requirements, run_job
+from amon.cache.preflight import PreflightError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location("cache_script_under_test", ROOT / "scripts" / "02_cache_activations.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def fx(tmp_path, monkeypatch):
+    monkeypatch.delenv("AMON_GIT_COMMIT", raising=False)
+    monkeypatch.delenv("AMON_GIT_DIRTY", raising=False)
+    fixture = build(tmp_path)
+    run_mac(fixture)
+    monkeypatch.setenv("AMON_GIT_COMMIT", "b" * 40)
+    monkeypatch.setenv("AMON_GIT_DIRTY", "0")
+    return fixture
+
+
+def test_modal_refuses_non_h100(fx):
+    cfg = cfg_for(fx.data)
+    loaded = []
+
+    def loader():
+        loaded.append(True)
+        raise AssertionError("the model must not load on a non-H100")
+
+    kwargs = dict(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "x",
+                  data_root=fx.data, cfg=cfg, model_loader=loader)
+    for name in ("NVIDIA A100-SXM4-80GB", "NVIDIA H200", "no CUDA device"):
+        with pytest.raises(PreflightError, match="not an H100"):
+            run_job(gpu_name=name, **kwargs)
+    assert not loaded
+    assert not (fx.data / "cache" / "x").exists()
+
+
+def test_local_entrypoint_matches_extract(fx):
+    script = _script()
+    cfg = cfg_for(fx.data)
+    inputs = fx.data / "cache_inputs" / "c9c2c6e"
+    out = fx.data / "cache" / "local"
+    record = script.run_local(inputs_dir=inputs, out_dir=out, data_root=fx.data, cfg=cfg)
+    assert record["rows"] == 10 and record["readings"] == 5 and record["determinism"]["identical"]
+    assert record["container_preflight"]["9"] is True
+    assert record["code"] == {"commit": "b" * 40, "dirty": False}
+    table = pd.read_parquet(inputs / "cache_inputs.parquet")
+    base = script.tiny_llama(24)
+    direct = fx.data / "cache" / "direct"
+    for split in sorted(table["split"].unique()):
+        rows = table.loc[table["split"] == split].sort_values("row").reset_index(drop=True)
+        tokens = np.load(inputs / "input_ids" / f"{split}.npy")
+        offsets = np.load(inputs / "input_ids" / f"{split}.offsets.npy")
+        cache_split(base, tokens, offsets, rows, direct / split, layers=cfg["layers"], budget=cfg["token_budget_per_batch"])
+    names = sorted(p.relative_to(direct).as_posix() for p in direct.rglob("*.npy"))
+    assert "heldout_A2/turns/turn_L24.npy" in names
+    assert names == sorted(p.relative_to(out).as_posix() for p in out.rglob("*.npy"))
+    for name in names:
+        assert (out / name).read_bytes() == (direct / name).read_bytes(), name
+    run = json.loads(next((out / "runs").glob("full-*.json")).read_text())
+    assert run["model"]["layers"] == [8, 12, 16, 20, 24] and run["model"]["storage_dtype"] == "float16"
+
+
+def test_local_limit_takes_the_smoke_subset(fx):
+    script = _script()
+    cfg = cfg_for(fx.data)
+    out = fx.data / "cache" / "smoke"
+    record = script.run_local(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=out, data_root=fx.data, cfg=cfg, limit=2)
+    assert record["kind"] == "smoke" and record["rows"] == 5
+    assert len((out / "smoke_ids.txt").read_text().split()) == 5
+
+
+def test_local_refuses_output_under_processed(fx):
+    script = _script()
+    with pytest.raises(SystemExit, match="resolves under"):
+        script.run_local(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.processed / "cache",
+                         data_root=fx.data, cfg=cfg_for(fx.data))
+
+
+def test_image_pins_come_from_the_lock():
+    pins = image_requirements(ROOT / "requirements.lock")
+    lock = (ROOT / "requirements.lock").read_text().splitlines()
+    for name in ("torch", "transformers", "numpy"):
+        pin = next(p for p in pins if p.startswith(f"{name}=="))
+        assert pin in lock
+
+
+def test_modal_function_is_h100_bang_with_six_hour_timeout():
+    tree = ast.parse((ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text())
+    job = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "cache_job")
+    call = job.decorator_list[0]
+    keywords = {k.arg: eval(compile(ast.Expression(k.value), "<kw>", "eval"), {}) for k in call.keywords if k.arg in ("gpu", "timeout", "retries")}
+    assert keywords == {"gpu": "H100!", "timeout": 6 * 3600, "retries": 0}
+
+
+def test_root_modal_app_cache_role_is_retired():
+    tree = ast.parse((ROOT / "modal_app.py").read_text())
+    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "cache_role")
+    assert len(func.body) == 1 and isinstance(func.body[0], ast.Raise)
+    assert "src/amon/cache/modal_app.py" in ast.unparse(func.body[0])

@@ -122,11 +122,10 @@ def preflight(commit: str):
 
 @app.function(**GPU_KW)
 def cache_role(role: str, commit: str, limit: int = 0):
-    _assert_cuda()
-    args = ["--roles", role]
-    if limit:
-        args += ["--limit", str(limit)]
-    _run("02_cache_activations.py", *args, commit=commit, limit=limit)
+    raise SystemExit(
+        "retired: step 02 runs only on H100! through src/amon/cache/modal_app.py "
+        "(one machine type for every split); this A100 function must not cache anything"
+    )
 
 
 @app.function(**GPU_KW)
