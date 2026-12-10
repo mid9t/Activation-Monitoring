@@ -164,10 +164,9 @@ def main(step: str, limit: int = 0, roles: str = ""):
     elif step == "preflight":
         preflight.remote(commit)
     elif step == "cache":
-        todo = roles.split(",") if roles else ROLES
-        _raise_failed(
-            todo,
-            list(cache_role.map(todo, kwargs={"commit": commit, "limit": limit}, return_exceptions=True)),
+        raise SystemExit(
+            "retired: step 02 runs only on H100! through src/amon/cache/modal_app.py; "
+            "--step cache starts no container"
         )
     elif step == "guard-trainval":
         guard_roles.remote("trainval", commit, limit)

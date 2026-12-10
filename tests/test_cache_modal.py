@@ -116,3 +116,17 @@ def test_root_modal_app_cache_role_is_retired():
     func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "cache_role")
     assert len(func.body) == 1 and isinstance(func.body[0], ast.Raise)
     assert "src/amon/cache/modal_app.py" in ast.unparse(func.body[0])
+
+
+def test_root_modal_app_cache_step_refuses_before_any_container():
+    tree = ast.parse((ROOT / "modal_app.py").read_text())
+    main = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")
+    branch = next(
+        n for n in ast.walk(main)
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+        and any(isinstance(c, ast.Constant) and c.value == "cache" for c in n.test.comparators)
+    )
+    assert len(branch.body) == 1 and isinstance(branch.body[0], ast.Raise)
+    assert "src/amon/cache/modal_app.py" in ast.unparse(branch.body[0])
+    calls = {ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)}
+    assert not any(name.startswith("cache_role") for name in calls)
