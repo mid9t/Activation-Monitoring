@@ -27,6 +27,7 @@ from amon.config import load_yaml
 from amon.cache.draws import smoke_subset
 from amon.cache.extract import cache_split, check_and_cast, forward_reads, pack_batches, truncate
 from amon.cache.preflight import PreflightError, check_machine, run_container_preflight
+from amon.cache.reads import read_step02
 from amon.provenance import sha256_file
 
 REPO_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
@@ -142,8 +143,6 @@ def run_job(
 ) -> dict:
     """Preflight, then cache every split in file-name order. `gpu_name=None` is the
     local CPU entrypoint, where check 9 is recorded as skipped."""
-    import pandas as pd
-
     started = time.time()
     if gpu_name is not None:
         require_h100(gpu_name)
@@ -152,7 +151,8 @@ def run_job(
         inputs_dir, cfg=cfg, gpu_name=gpu_name, data_root=data_root,
         outputs=[out_dir], image_id=image_id, smoke_image_id=smoke_image_id,
     )
-    table = pd.read_parquet(Path(inputs_dir) / "cache_inputs.parquet")
+    expected_splits = json.loads((Path(inputs_dir) / "expected.json").read_text())["ids_sha256_memo"]
+    table = read_step02(Path(inputs_dir) / "cache_inputs.parquet", expected_splits)
     if limit:
         table = smoke_subset(table, limit, salt=cfg["salts"]["smoke"], seed=int(cfg["seed"]))
     layers = [int(layer) for layer in cfg["layers"]]

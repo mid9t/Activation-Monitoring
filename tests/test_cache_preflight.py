@@ -29,10 +29,10 @@ def _failed(fx) -> dict:
 def test_fixture_build_passes(fx):
     report = run_mac(fx)
     assert report["pass"]
-    assert report["totals"]["rows"] == 10
+    assert report["totals"]["rows"] == 12
     assert report["totals"]["readings_by_kind"] == {"final": 2, "within_request": 2, "conversation_turn": 1}
     assert report["checks"][0]["amendments_added"] == ["prereg/amendments/2026-12-09-step02.md"]
-    assert report["checks"][3]["matched"] == 6
+    assert report["checks"][3]["matched"] == 8
 
 
 def test_refuses_changed_ids_file(fx):

@@ -57,6 +57,7 @@ def splits_spec(seed: int = 0) -> dict[str, list[tuple[str, str, list[int]]]]:
             ("a2-single", "harmful_single", _row(body(6))),
         ],
         "diag_A2_asis": [("asis-0", "asis", [BOS, 50, 51, 52, 53, 54, 55])],
+        "heldout_B": [(f"hb-{i}", "benign", _row(body(2 + i))) for i in range(2)],
     }
 
 

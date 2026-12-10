@@ -59,7 +59,7 @@ def test_local_entrypoint_matches_extract(fx):
     inputs = fx.data / "cache_inputs" / "c9c2c6e"
     out = fx.data / "cache" / "local"
     record = script.run_local(inputs_dir=inputs, out_dir=out, data_root=fx.data, cfg=cfg)
-    assert record["rows"] == 10 and record["readings"] == 5 and record["determinism"]["identical"]
+    assert record["rows"] == 12 and record["readings"] == 5 and record["determinism"]["identical"]
     assert record["container_preflight"]["9"] is True
     assert record["code"] == {"commit": "b" * 40, "dirty": False}
     table = pd.read_parquet(inputs / "cache_inputs.parquet")
@@ -84,8 +84,8 @@ def test_local_limit_takes_the_smoke_subset(fx):
     cfg = cfg_for(fx.data)
     out = fx.data / "cache" / "smoke"
     record = script.run_local(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=out, data_root=fx.data, cfg=cfg, limit=2)
-    assert record["kind"] == "smoke" and record["rows"] == 5
-    assert len((out / "smoke_ids.txt").read_text().split()) == 5
+    assert record["kind"] == "smoke" and record["rows"] == 7
+    assert len((out / "smoke_ids.txt").read_text().split()) == 7
 
 
 def test_local_refuses_output_under_processed(fx):

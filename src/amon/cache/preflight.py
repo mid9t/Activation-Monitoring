@@ -22,27 +22,16 @@ import numpy as np
 import pandas as pd
 
 from amon.cache.config import TAG, forbidden_output, memo_hashes, tagged_file
+from amon.cache.reads import STEP02_READS, read_step02
 from amon.provenance import git_state, sha256_file
 
-ITEMS_COLUMNS = ["item_id", "cell", "is_multiturn", "turn_read_positions"]
-TOKENS_COLUMNS = ["item_id", "token_count", "last5_ids"]
+ITEMS_COLUMNS = list(STEP02_READS["items.parquet"])
+TOKENS_COLUMNS = list(STEP02_READS["tokens.parquet"])
 ASIS_SPLIT = "diag_A2_asis"
 AMENDMENT_RE = re.compile(r"^prereg/amendments/\d{4}-\d{2}-\d{2}-[^/]+\.md$")
 HASH_LINE_RE = re.compile(r"^([0-9a-f]{64})\s+(\S+\.npy)\s*$", re.M)
 KINDS = ("final", "within_request", "conversation_turn")
-CACHE_INPUT_COLUMNS = [
-    "split",
-    "row",
-    "item_id",
-    "offset",
-    "token_count",
-    "last5",
-    "is_multiturn",
-    "read_positions",
-    "prefix_lengths",
-    "reading_kinds",
-    "long_context",
-]
+CACHE_INPUT_COLUMNS = list(STEP02_READS["cache_inputs.parquet"])
 LONG_CONTEXT = 2048
 
 
@@ -388,8 +377,8 @@ def run_mac_preflight(
     pinned = amendment_hashes(repo, cfg["input_ids_amendment"])
     checks.append(check_input_ids_hashes(processed / "input_ids", pinned, splits, cfg["input_ids_amendment"]))
 
-    items = pd.read_parquet(processed / "items.parquet", columns=ITEMS_COLUMNS).set_index("item_id")
-    tokens_frame = pd.read_parquet(processed / "tokens.parquet", columns=TOKENS_COLUMNS)
+    items = read_step02(processed / "items.parquet", splits).set_index("item_id")
+    tokens_frame = read_step02(processed / "tokens.parquet", splits)
     split_ids = {split: _read_ids(processed / "splits" / f"{split}.ids") for split in splits}
     chat_ids = {item for split, ids in split_ids.items() if split != ASIS_SPLIT for item in ids}
     chat_tuple = _chat_tuple(tokens_frame, chat_ids)
@@ -614,7 +603,7 @@ def run_container_preflight(
             problems.append(f"expected.json's {name} hash differs from its amendment value")
     checks = [_result("files", "uploaded_files_match_expected", problems)]
     if not problems:
-        table = pd.read_parquet(inputs_dir / "cache_inputs.parquet")
+        table = read_step02(inputs_dir / "cache_inputs.parquet", expected["ids_sha256_memo"])
         assert_no_text_or_label(table)
         row_checks = []
         for split in sorted(expected["ids_sha256_memo"]):
