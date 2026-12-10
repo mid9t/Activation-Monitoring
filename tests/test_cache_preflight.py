@@ -159,7 +159,7 @@ def test_container_preflight_closes_the_chain(fx, monkeypatch):
 
 
 def test_refuses_missing_build_hash_list(fx):
-    (fx.processed / "sha256.txt").unlink()
+    fx.archive_list.unlink()
     checks = _failed(fx)
     assert not checks["3b"]["pass"]
 
@@ -173,9 +173,21 @@ def test_refuses_file_that_differs_from_build_hash_list(fx):
 
 
 def test_refuses_hash_list_that_disagrees_with_amendment(fx):
-    path = fx.processed / "sha256.txt"
+    path = fx.archive_list
     lines = path.read_text().splitlines()
     lines = [("0" * 64 + "  input_ids/train.npy") if line.endswith("input_ids/train.npy") else line for line in lines]
     path.write_text("\n".join(lines) + "\n")
     checks = _failed(fx)
-    assert any("processed/sha256.txt's train.npy" in p for p in checks["4"]["problems"])
+    assert any("the build hash list's train.npy" in p for p in checks["4"]["problems"])
+
+
+def test_preflight_writes_nothing_under_processed_and_ships_the_build_list(fx):
+    before = sorted(p.relative_to(fx.processed).as_posix() for p in fx.processed.rglob("*"))
+    report = run_mac(fx)
+    after = sorted(p.relative_to(fx.processed).as_posix() for p in fx.processed.rglob("*"))
+    assert after == before and "sha256.txt" not in after
+    inputs = fx.data / "cache_inputs" / "c9c2c6e"
+    expected = json.loads((inputs / "expected.json").read_text())
+    assert (inputs / "build_sha256.txt").read_bytes() == fx.archive_list.read_bytes()
+    assert expected["files"]["build_sha256.txt"] == expected["mac_preflight"]["check3b"]["sha256"]
+    assert report["checks"][3]["source"].endswith("20261209T134146Z/sha256.txt")

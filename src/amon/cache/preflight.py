@@ -125,10 +125,10 @@ def read_hash_list(path: Path) -> dict[str, str]:
     return entries
 
 
-def check_build_hash_list(processed: Path, splits: list[str]) -> dict:
-    """processed/sha256.txt, the build's file-hash list: every listed file matches,
-    and it lists every file step 02 reads."""
-    path = Path(processed) / "sha256.txt"
+def check_build_hash_list(processed: Path, splits: list[str], path: Path) -> dict:
+    """The build's file-hash list, read only from the run archive: every listed file
+    in processed/ matches, and it lists every file step 02 reads."""
+    path = Path(path)
     if not path.is_file():
         return _result("3b", "build_hash_list", [f"{path} is missing"])
     entries = read_hash_list(path)
@@ -138,14 +138,14 @@ def check_build_hash_list(processed: Path, splits: list[str]) -> dict:
         if not target.is_file():
             problems.append(f"listed file {name} is missing")
         elif sha256_file(target) != digest:
-            problems.append(f"{name} does not match processed/sha256.txt")
+            problems.append(f"{name} does not match the build hash list")
     needed = ["items.parquet", "tokens.parquet", "manifest.json"]
     needed += [f"splits/{split}.ids" for split in splits]
     needed += [f"input_ids/{split}{suffix}" for split in splits for suffix in (".npy", ".offsets.npy")]
     missing = [name for name in needed if name not in entries]
     if missing:
-        problems.append(f"processed/sha256.txt does not list {missing[:5]}")
-    return _result("3b", "build_hash_list", problems, entries=len(entries), sha256=sha256_file(path))
+        problems.append(f"the build hash list does not list {missing[:5]}")
+    return _result("3b", "build_hash_list", problems, entries=len(entries), sha256=sha256_file(path), source=str(path))
 
 
 # --- check 4 -----------------------------------------------------------------
@@ -166,7 +166,7 @@ def check_input_ids_hashes(
     if build_list is not None:
         for name, digest in sorted(expected.items()):
             if build_list.get(f"input_ids/{name}") != digest:
-                problems.append(f"processed/sha256.txt's {name} differs from {source}")
+                problems.append(f"the build hash list's {name} differs from {source}")
     want = {f"{split}{suffix}" for split in splits for suffix in (".npy", ".offsets.npy")}
     if set(expected) != want:
         problems.append(f"{source} pins {len(expected)} files; expected the {len(want)} for {len(splits)} splits")
@@ -426,8 +426,9 @@ def run_mac_preflight(
     checks: list[dict] = [check_prereg(repo)]
     checks.append(check_split_hashes(processed / "splits", memo["splits"], processed / "items.parquet", memo["items_sha256"]))
     checks.append(check_build_manifest(processed / "manifest.json", memo["build_commit"]))
-    checks.append(check_build_hash_list(processed, splits))
-    build_list = read_hash_list(processed / "sha256.txt") if (processed / "sha256.txt").is_file() else {}
+    build_list_path = data_root / cfg["build_hash_list"]
+    checks.append(check_build_hash_list(processed, splits, build_list_path))
+    build_list = read_hash_list(build_list_path) if build_list_path.is_file() else {}
     pinned = amendment_hashes(repo, cfg["input_ids_amendment"])
     checks.append(check_input_ids_hashes(processed / "input_ids", pinned, splits, cfg["input_ids_amendment"], build_list))
 
@@ -531,6 +532,7 @@ def run_mac_preflight(
             report["upload"] = write_upload_set(
                 inputs_dir=Path(inputs_dir), processed=processed, frames=frames, splits=splits,
                 memo=memo, pinned=pinned, chat_tuple=chat_tuple, bos=bos, report=report,
+                build_list_path=build_list_path,
             )
         _write_json(Path(reports_dir) / "preflight.json", report)
     if not passed:
@@ -564,8 +566,10 @@ def _json_default(value):
     raise TypeError(type(value).__name__)
 
 
-def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo, pinned, chat_tuple, bos, report) -> dict:
-    """cache_inputs.parquet, copies of the .ids and input_ids files, expected.json and sha256.txt."""
+def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo, pinned, chat_tuple, bos, report,
+                     build_list_path: Path) -> dict:
+    """cache_inputs.parquet, copies of the .ids and input_ids files, build_sha256.txt (the
+    build's hash list, copied from the run archive), expected.json and sha256.txt."""
     import shutil
 
     inputs_dir.mkdir(parents=True, exist_ok=True)
@@ -578,11 +582,15 @@ def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo,
         shutil.copyfile(processed / "splits" / f"{split}.ids", inputs_dir / "splits" / f"{split}.ids")
         for suffix in (".npy", ".offsets.npy"):
             shutil.copyfile(processed / "input_ids" / f"{split}{suffix}", inputs_dir / "input_ids" / f"{split}{suffix}")
+    shutil.copyfile(build_list_path, inputs_dir / "build_sha256.txt")
     files = {
         "cache_inputs.parquet": sha256_file(inputs_dir / "cache_inputs.parquet"),
+        "build_sha256.txt": sha256_file(inputs_dir / "build_sha256.txt"),
         **{f"splits/{s}.ids": sha256_file(inputs_dir / "splits" / f"{s}.ids") for s in splits},
         **{f"input_ids/{name}": sha256_file(inputs_dir / "input_ids" / name) for name in sorted(pinned)},
     }
+    if files["build_sha256.txt"] != by_id_sha(report):
+        raise PreflightError("copied build_sha256.txt does not hash to the list check 3b read")
     for split in splits:
         if files[f"splits/{split}.ids"] != memo["splits"][split]:
             raise PreflightError(f"copied {split}.ids does not hash to the memo value")
@@ -607,13 +615,17 @@ def write_upload_set(*, inputs_dir: Path, processed: Path, frames, splits, memo,
             "check1": {k: by_id["1"].get(k) for k in ("tag_commit", "amendments_added", "pass")},
             "check2_items_sha256": by_id["2"].get("items_sha256"),
             "check3": {k: by_id["3"].get(k) for k in ("commit", "dirty", "pass")},
-            "check3b": {k: by_id["3b"].get(k) for k in ("entries", "sha256", "pass")},
+            "check3b": {k: by_id["3b"].get(k) for k in ("entries", "sha256", "source", "pass")},
         },
     }
     _write_json(inputs_dir / "expected.json", expected)
     listing = {**files, "expected.json": sha256_file(inputs_dir / "expected.json")}
     (inputs_dir / "sha256.txt").write_text("".join(f"{digest}  {name}\n" for name, digest in sorted(listing.items())))
     return {"inputs_dir": str(inputs_dir), "expected_json_sha256": listing["expected.json"], "files": len(listing)}
+
+
+def by_id_sha(report: dict) -> str | None:
+    return next((c.get("sha256") for c in report["checks"] if c.get("check") == "3b"), None)
 
 
 def assert_no_text_or_label(table: pd.DataFrame) -> None:
