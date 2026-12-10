@@ -26,6 +26,7 @@ verify_n_longest: 4
 verify_min_cosine: 0.999
 smoke_rows_per_split: 500
 build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+input_ids_amendment: prereg/amendments/2026-12-09-step02.md   # D1: the 26 pinned input_ids hashes
 model_key: llama3-8b-instruct@8afb486
 # Output roots. Never under processed/, raw/ or prereg/.
 output_root: ${AMON_DATA}/cache
