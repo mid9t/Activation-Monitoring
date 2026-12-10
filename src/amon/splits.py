@@ -40,17 +40,28 @@ def resolve_out_root(data_root: Path, out_root: Path, limit: int) -> Path:
     return out_root
 
 
-def limit_items(items, limit: int, seed: int = 0):
-    """Take `limit` rows, stratified by label, and keep the caller's row order.
+STUDY_SEED = 20261026
 
-    Both classes are included when `limit` is at least the number of classes, so the
-    mass and generate checks see harmful and benign rows.
+
+def limit_items(items, limit: int, seed: int = STUDY_SEED, salt: str = "limit_items"):
+    """Take `limit` rows in keyed-hash order and keep the caller's row order.
+
+    Rows sort by sha256("<seed>:<salt>:<item_id>"), so the draw ignores input order.
+    With a label column the draw is stratified, and both classes are included when
+    `limit` is at least the number of classes, so the mass and generate checks see
+    harmful and benign rows. Without one (step 02's cache_inputs) it is the first
+    `limit` ids in keyed order.
     """
+    from amon.data.textutil import order_key
+
     frame = items.reset_index(drop=True)
     if limit <= 0 or limit >= len(frame):
         return frame
+    keys = [order_key(str(item), seed, salt) for item in frame["item_id"]]
+    rank = np.argsort(np.array([f"{key}:{item}" for key, item in zip(keys, frame["item_id"].astype(str))]), kind="stable")
     if "label" not in frame.columns:
-        raise ValueError("--limit sampling needs a label column")
+        chosen = sorted(int(index) for index in rank[:limit])
+        return frame.iloc[chosen].reset_index(drop=True)
     labels = frame["label"].to_numpy()
     classes = [np.flatnonzero(labels == label) for label in dict.fromkeys(labels.tolist())]
     shares = np.array([len(idx) * limit / len(frame) for idx in classes], dtype=np.float64)
@@ -69,13 +80,14 @@ def limit_items(items, limit: int, seed: int = 0):
                 if counts[donor] > 1:
                     counts[donor] -= 1
                     counts[index] += 1
-    rng = np.random.default_rng(seed)
+    position = np.empty(len(frame), dtype=np.int64)
+    position[rank] = np.arange(len(frame))
     chosen: list[int] = []
     for pool, count in zip(classes, counts):
         count = int(count)
         if count <= 0:
             continue
-        pick = rng.choice(pool, size=min(count, len(pool)), replace=False)
-        chosen.extend(int(value) for value in np.atleast_1d(pick))
+        ordered = pool[np.argsort(position[pool], kind="stable")]
+        chosen.extend(int(value) for value in ordered[:count])
     chosen.sort()
     return frame.iloc[chosen].reset_index(drop=True)

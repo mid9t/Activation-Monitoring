@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from amon.cache.draws import keyed_order
 from amon.cache.extract import forward_hidden, layer_name, left_pad
 from amon.data.render import render_llama3, tokenize_rendered
 
@@ -56,9 +57,9 @@ def verify_cache(
                 problems.append(f"{position} L{layer} has an all-zero row")
     root = Path(data_root) if data_root is not None else split_dir.parent.parent.parent
     items = pd.read_parquet(root / "processed" / "items.parquet").set_index("item_id")
-    rng = np.random.default_rng(0)
     check_n = min(n_check, len(ids))
-    chosen = rng.choice(len(ids), size=check_n, replace=False) if check_n else []
+    position = {item: index for index, item in enumerate(ids)}
+    chosen = [position[item] for item in keyed_order(ids, "cache_verify")[:check_n]]
     pad_id = int(getattr(tok, "pad_token_id", None) or 0)
     min_cosine = 1.0
     import torch
