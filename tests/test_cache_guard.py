@@ -14,6 +14,14 @@ EXPECTED_HELD_OUT_READS = {
         "split", "row", "item_id", "offset", "token_count", "last5", "is_multiturn",
         "read_positions", "prefix_lengths", "reading_kinds", "long_context",
     ),
+    "meta.parquet": ("item_id", "token_count"),
+    "turns.parquet": (
+        "reading_row", "item_id", "ids_row", "turn", "n_turns", "position", "prefix_len", "kind", "long_context",
+    ),
+}
+PER_SPLIT = {
+    "heldout_A2": set(EXPECTED_HELD_OUT_READS),
+    "heldout_B": set(EXPECTED_HELD_OUT_READS) - {"turns.parquet"},
 }
 
 
@@ -65,7 +73,7 @@ def test_step02_reads_exact_columns_per_held_out_split(tmp_path, monkeypatch):
     assert all(purpose == "step02_cache" for _, _, purpose in seen)
     for split in held_out:
         asked = {cols for s, cols, _ in seen if s == split}
-        assert asked == set(EXPECTED_HELD_OUT_READS.values()), split
+        assert asked == {EXPECTED_HELD_OUT_READS[name] for name in PER_SPLIT[split]}, split
     for name, cols in files:
         assert cols == EXPECTED_HELD_OUT_READS[name], name
     assert {name for name, _ in files} == set(EXPECTED_HELD_OUT_READS)

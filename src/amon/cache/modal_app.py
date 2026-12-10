@@ -28,10 +28,12 @@ import numpy as np
 
 from amon.cache.config import load_cache_config
 from amon.config import load_yaml
-from amon.cache.draws import smoke_subset
+from amon.cache.draws import smoke_subset, verify_sample
 from amon.cache.extract import cache_split, check_and_cast, forward_reads, pack_batches, truncate
 from amon.cache.preflight import PreflightError, check_machine, run_container_preflight
+from amon.cache.manifest import write_cache_manifest
 from amon.cache.reads import read_step02
+from amon.cache.verify import _row_tokens, agreement_check, hooks_check, prefix_check, verify_files, write_report
 from amon.provenance import sha256_file
 
 REPO_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
@@ -66,8 +68,9 @@ def cuda_gpu_name() -> str:
     return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no CUDA device"
 
 
-def load_monitored(cache_dir: Path, max_layer: int, device: str = "cuda"):
-    """bf16, SDPA, eval, deterministic, cut after block `max_layer`. Weights come from the Volume only."""
+def load_monitored(cache_dir: Path, device: str = "cuda"):
+    """The whole model in bf16, SDPA, eval, deterministic. Weights come from the Volume only.
+    run_job checks the hooks on it, then cuts it after the last cached block."""
     import torch
     from transformers import AutoModelForCausalLM
 
@@ -80,9 +83,7 @@ def load_monitored(cache_dir: Path, max_layer: int, device: str = "cuda"):
         attn_implementation="sdpa",
         local_files_only=True,
     )
-    base = truncate(model, max_layer)
-    del model
-    return base.to(device).eval()
+    return model.to(device).eval()
 
 
 def machine_info() -> dict:
@@ -163,9 +164,24 @@ def run_job(
         table = smoke_subset(table, limit, salt=cfg["salts"]["smoke"], seed=int(cfg["seed"]))
     layers = [int(layer) for layer in cfg["layers"]]
     budget = int(cfg["token_budget_per_batch"])
+    draws = verify_sample(
+        table, n=int(cfg["verify_n"]), min_per_split=int(cfg["verify_min_per_split"]),
+        n_multiturn=int(cfg["verify_n_multiturn"]), n_longest=int(cfg["verify_n_longest"]),
+        salt=cfg["salts"]["verify"], salt_mt=cfg["salts"]["verify_mt"], seed=int(cfg["seed"]),
+    )
     load_started = time.time()
-    base = model_loader()
+    full = model_loader()
     load_seconds = time.time() - load_started
+    by_id = table.set_index("item_id")
+    hook_items = draws["sample"][:8]
+    hooks = hooks_check(
+        full,
+        [_row_tokens(inputs_dir, by_id.loc[i, "split"], by_id.loc[i]) for i in hook_items],
+        [[int(p) for p in by_id.loc[i, "read_positions"]] for i in hook_items],
+        layers,
+    )
+    base = truncate(full, max(layers))
+    del full
     out_dir.mkdir(parents=True, exist_ok=True)
     if limit:
         (out_dir / "smoke_ids.txt").write_text("".join(f"{item}\n" for item in table["item_id"]))
@@ -186,6 +202,12 @@ def run_job(
         splits[split] = result
         if after_split is not None:
             after_split(split)
+    min_cosine = float(cfg["verify_min_cosine"])
+    model_checks = {
+        "hooks": hooks,
+        "agreement": agreement_check(base, out_dir, inputs_dir, table, draws["all"], layers, min_cosine),
+        "prefixes": prefix_check(base, out_dir, inputs_dir, table, draws["multiturn"], layers, min_cosine),
+    }
     seconds = time.time() - started
     hours = seconds / 3600
     record = {
@@ -208,8 +230,12 @@ def run_job(
                   "deterministic": bool(cfg["deterministic"])},
         "machine": {"gpu": gpu_name, **machine_info()},
         "draws": {"seed": int(cfg["seed"]), "salts": cfg["salts"], "smoke_rows_per_split": limit or None,
-                  "smoke_ids_sha256": sha256_file(out_dir / "smoke_ids.txt") if limit else None},
+                  "smoke_ids_sha256": sha256_file(out_dir / "smoke_ids.txt") if limit else None,
+                  "verify_sample": draws["sample"], "verify_multiturn": draws["multiturn"],
+                  "verify_longest": draws["longest"], "hooks_items": hook_items},
         "determinism": determinism,
+        "hooks": hooks["pass"],
+        "model_checks": model_checks,
         "splits": splits,
         "rows": int(sum(r["rows"] for r in splits.values())),
         "tokens": int(sum(r["tokens"] for r in splits.values())),
@@ -226,6 +252,14 @@ def run_job(
     runs.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     (runs / f"{record['kind']}-{stamp}.json").write_text(json.dumps(record, indent=2, sort_keys=True, default=str) + "\n")
+    expected = json.loads((Path(inputs_dir) / "expected.json").read_text())
+    all_runs = [json.loads(p.read_text()) for p in sorted(runs.glob("*.json"))]
+    write_cache_manifest(out_dir, cfg=cfg, expected=expected, runs=all_runs, draws=record["draws"])
+    report = verify_files(out_dir, inputs_dir, cfg, hidden=int(base.config.hidden_size), expect_modal=gpu_name is not None)
+    write_report(report, out_dir)
+    record["verify"] = {"pass": report["pass"], "failed": [c["name"] for c in report["checks"] if not c["pass"]]}
+    if not report["pass"]:
+        raise RuntimeError(f"verify failed: {record['verify']['failed']}; see {out_dir / 'verify' / 'report.json'}")
     return record
 
 
@@ -298,7 +332,7 @@ if modal is not None:
         inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
         record = run_job(
             inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
-            model_loader=lambda: load_monitored(VOLUME_HF, max(cfg["layers"])),
+            model_loader=lambda: load_monitored(VOLUME_HF),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
             smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id,
             after_split=lambda _split: data_volume.commit(),

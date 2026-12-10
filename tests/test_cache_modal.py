@@ -63,7 +63,9 @@ def test_local_entrypoint_matches_extract(fx):
     assert record["container_preflight"]["9"] is True
     assert record["code"] == {"commit": "b" * 40, "dirty": False}
     table = pd.read_parquet(inputs / "cache_inputs.parquet")
-    base = script.tiny_llama(24)
+    from amon.cache.extract import truncate
+
+    base = truncate(script.tiny_llama(24), 24)
     direct = fx.data / "cache" / "direct"
     for split in sorted(table["split"].unique()):
         rows = table.loc[table["split"] == split].sort_values("row").reset_index(drop=True)
