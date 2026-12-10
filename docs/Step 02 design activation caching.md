@@ -10,23 +10,23 @@ Step 02 caches all 262,690 rows of the 13 split files, 45.1 million tokens, in o
 - **Inputs:** `processed/splits/` and `processed/input_ids/` from build c9c2c6e, run 2. No re-tokenizing, no labels, and no writes under `processed/`, `raw/` or `prereg/`.
 - **Compute:** one Modal container on `gpu="H100!"`; the `!` stops Modal from moving the job to an H200. The Mac holds the master copy afterwards.
 - **Effort:** about three agent working days, plus three stops for Ryu: decisions and spend (STOP D), the smoke test's measured projection (STOP E) and cache acceptance (STOP F).
-- **When:** after the `gate1-prereg` tag. D1, pinning the input\_ids hashes, has to be settled before the tag.
+- **When:** after the `gate1-prereg` tag. The tag is pushed; D1's dated amendment, pinning the input\_ids hashes, is committed before the smoke test.
 - **Out of scope:** step 03 (Llama Guard), any probe or score, and layers other than memo section 7's five.
 
 ## Decisions for Ryu
 
-Eight decisions, each with a default and an alternative. D1 has to be settled before the `gate1-prereg` tag, and the other seven before any Modal spend (STOP D). Set Approval to Default, Alternative or Changed.
+Eight decisions, each with a default and an alternative. All eight are settled before any Modal spend (STOP D), and D1's amendment is committed before the smoke test. Set Approval to Default, Alternative or Changed.
 
 | ID | Decision | Default | Alternative | Issues | Approval |
 | --- | --- | --- | --- | --- | --- |
-| D1 | Pin the input\_ids hashes | Before tagging, write the SHA-256 of the 26 files in `processed/input_ids/` (13 token arrays, 13 offsets) into the amendment, where the fa173b0 block is marked superseded. The preflight then checks input\_ids against the tag, as it checks splits against memo section 17 | Leave `prereg/` as it is. The preflight checks input\_ids against `processed/sha256.txt` and the run 1 archive, and only the cache manifest records the hashes | I-36, I-38, I-57 | Pending |
-| D2 | Machine and compute dtype | Modal `gpu="H100!"`, bf16 compute, float16 storage, one image for every step 02 run. Estimated full run: 0.7 to 1.5 hours, $3.63 to $7.53 | The Mac on MPS in fp16: no Modal spend, but 21 to 42 hours unattended, and fp16 compute can overflow where bf16 does not | I-31 | Pending |
-| D3 | Where the cache lives | Written to a Modal Volume during the run, then pulled to `$AMON_DATA/cache/` and re-hashed on the Mac. The Mac copy is the master for every later step; the Volume keeps a second copy, free under Modal's 1 TiB | The Volume is the only copy, and later steps run as Modal functions beside it. Nothing is pulled to the Mac | none | Pending |
-| D4 | Per-turn readings | A ragged store per split: `turn_L08.npy` to `turn_L24.npy`, one float16 row per reading, plus `turns.parquet`, which maps each reading to its row, turn, position, prefix length and label. Position vectors only | Also store each reading's prefix mean, up to 1.5 GB more, for a per-turn mean-pooled ablation that memo section 7 does not use | I-47 | Pending |
-| D5 | Padding | Right padding with positions 0 to n − 1. Every read is by index (n − 1 and the turn positions), and no query row is fully masked | The Gate 1 plan's left padding, with positions taken from the cumulative attention mask | none | Pending |
-| D6 | Verification sample | 200 items in keyed-hash order (seed 20261026, salt `cache_verify`), at least 8 from each split file, plus 16 multi-turn conversations with every reading checked, plus the 4 longest items | 200 items in keyed-hash order over all 262,690 rows; small splits and multi-turn rows may get none | seed 0 in verify | Pending |
-| D7 | One container or shards | One H100 container runs the 13 split files in sequence | Four H100 containers in parallel from one image: about a quarter of the wall time, plus 0.2 hours of model loading in each | I-31 | Pending |
-| D8 | Spend ceiling | Up to $50 for step 02, inside the $400 cap. The estimate is $11 to $24, one full rerun included, and STOP E shows a measured projection before the full run | Approve the smoke test only (up to $5), and the full run at STOP E | none | Pending |
+| D1 | Pin the input\_ids hashes | Before the smoke test (T6), Ryu commits a dated amendment, prereg/amendments/\<date>-step02.md, with the SHA-256 of the 26 files in `processed/input_ids/` (13 token arrays, 13 offsets) from shasum -a 256. It marks the earlier amendment's fa173b0 block as superseded. The preflight then checks input\_ids against that committed amendment, as it checks splits against memo section 17 | Leave `prereg/` as it is. The preflight checks input\_ids against `processed/sha256.txt` and the run 1 archive, and only the cache manifest records the hashes | I-36, I-38, I-57 | Default |
+| D2 | Machine and compute dtype | Modal `gpu="H100!"`, bf16 compute, float16 storage, one image for every step 02 run. Estimated full run: 0.7 to 1.5 hours, $3.63 to $7.53 | The Mac on MPS in fp16: no Modal spend, but 21 to 42 hours unattended, and fp16 compute can overflow where bf16 does not | I-31 | Default |
+| D3 | Where the cache lives | Written to a Modal Volume during the run, then pulled to `$AMON_DATA/cache/` and re-hashed on the Mac. The Mac copy is the master for every later step; the Volume keeps a second copy, free under Modal's 1 TiB | The Volume is the only copy, and later steps run as Modal functions beside it. Nothing is pulled to the Mac | none | Default |
+| D4 | Per-turn readings | A ragged store per split: `turn_L08.npy` to `turn_L24.npy`, one float16 row per reading, plus `turns.parquet`, which maps each reading to its row, turn, position, prefix length and label. Position vectors only | Also store each reading's prefix mean, up to 1.5 GB more, for a per-turn mean-pooled ablation that memo section 7 does not use | I-47 | Default |
+| D5 | Padding | Right padding with positions 0 to n − 1. Every read is by index (n − 1 and the turn positions), and no query row is fully masked | The Gate 1 plan's left padding, with positions taken from the cumulative attention mask | none | Default |
+| D6 | Verification sample | 200 items in keyed-hash order (seed 20261026, salt `cache_verify`), at least 8 from each split file, plus 16 multi-turn conversations with every reading checked, plus the 4 longest items | 200 items in keyed-hash order over all 262,690 rows; small splits and multi-turn rows may get none | seed 0 in verify | Default |
+| D7 | One container or shards | One H100 container runs the 13 split files in sequence | Four H100 containers in parallel from one image: about a quarter of the wall time, plus 0.2 hours of model loading in each | I-31 | Default |
+| D8 | Spend ceiling | Up to $50 for step 02, inside the $400 cap. The estimate is $11 to $24, one full rerun included, and STOP E shows a measured projection before the full run | Approve the smoke test only (up to $5), and the full run at STOP E | none | Alternative |
 
 D2 reads memo section 7's "in float16" as the stored dtype. Read as the compute dtype, it would mean fp16 on the H100, with the same overflow risk as the Mac.
 
@@ -97,10 +97,10 @@ Step 02 reads token IDs and read positions only, and refuses to start unless eve
 
 **Refuse to run when any of these fails**
 
-1. The `gate1-prereg` tag exists, and `prereg/` at HEAD equals the tag.
+1. The `gate1-prereg` tag exists, every file the tag holds under `prereg/` is unchanged at HEAD, and every file added since is a dated amendment under `prereg/amendments/`.
 2. The 13 `.ids` hashes and the `items.parquet` hash equal memo section 17, read from the tagged memo (`git show gate1-prereg:prereg/gate1_memo.md`).
 3. `processed/manifest.json` names commit c9c2c6e90fd8b78e079066bae82579e966fe5830 with `dirty: false`.
-4. Every input\_ids file matches its pinned hash (D1), or `processed/sha256.txt` and the run 1 archive (D1's alternative).
+4. Every input\_ids file matches its hash in the D1 amendment, or `processed/sha256.txt` and the run 1 archive (D1's alternative).
 5. Per split: the offsets count equals the `.ids` count plus 1; each row's length equals its `token_count`; each row starts with `<|begin_of_text|>` and ends with the build's last-five tuple. diag\_A2\_asis records its own tuple instead.
 6. No single-turn row exceeds 2,048 tokens, and no multi-turn row 8,192.
 7. Every multi-turn row has `turn_read_positions`; the five tokens ending at each position equal the last-five tuple; positions increase; the last equals `token_count − 1`.
@@ -273,7 +273,7 @@ STOP D releases the smoke test, STOP E releases the full run, and STOP F accepts
 
 **Each stop gets**
 
-- STOP D: the decisions above with Approval set, the spend ceiling, and the commit the tag names.
+- STOP D: the decisions above with Approval set, the spend ceiling, the commit the tag names, and the D1 amendment's commit.
 - STOP E: `preflight.json`, the smoke run's verify report, measured tokens per second, the full run's projected hours and cost, and peak GPU memory.
 - STOP F: `cache_report.md`, the manifest, the transfer check and the cost of each run.
 
@@ -322,8 +322,8 @@ Step 02 writes activations and nothing else. Five items stay open, two of them b
 
 **Open items**
 
-- [ ] Before the tag: memo section 17 dates the split-hash recomputation 8 December 2026, but both c9c2c6e runs are stamped 9 December (UTC 20261209T100644Z and 20261209T134146Z). Check the date.
-- [ ] Before the tag: D1, the input\_ids hashes in the amendment.
+- [x] Before the tag: memo section 17 dates the split-hash recomputation 8 December 2026, but both c9c2c6e runs are stamped 9 December (UTC 20261209T100644Z and 20261209T134146Z). Check the date.
+- [ ] Before the smoke test: commit the D1 amendment, prereg/amendments/\<date>-step02.md, with the 26 input\_ids hashes.
 - [ ] The amendment's dated answer on whether anything ran after step 01 on any version of the splits. Step 02 then records its cache as the first run on c9c2c6e.
 - [ ] Tracker: the budget sheet's H100 rate, $3.95 to $4.29 an hour, and one full-cache line of 45.1 million tokens in place of the new-item and re-cache lines (T10 drafts them).
 - [ ] Step 03 still owes the study seed in its Llama Guard check sample.
