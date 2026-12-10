@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,12 @@ def resolve_out_root(data_root: Path, out_root: Path, limit: int) -> Path:
 STUDY_SEED = 20261026
 
 
+def order_key(item_id: str, seed: int = STUDY_SEED, salt: str = "") -> str:
+    """sha256 of `seed:salt:item_id`, the same key as amon.data.textutil.order_key.
+    Kept here so step 02 never imports amon.data (the build and tokenizer code)."""
+    return hashlib.sha256(f"{int(seed)}:{salt}:{item_id}".encode()).hexdigest()
+
+
 def limit_items(items, limit: int, seed: int = STUDY_SEED, salt: str = "limit_items"):
     """Take `limit` rows in keyed-hash order and keep the caller's row order.
 
@@ -52,8 +59,6 @@ def limit_items(items, limit: int, seed: int = STUDY_SEED, salt: str = "limit_it
     harmful and benign rows. Without one (step 02's cache_inputs) it is the first
     `limit` ids in keyed order.
     """
-    from amon.data.textutil import order_key
-
     frame = items.reset_index(drop=True)
     if limit <= 0 or limit >= len(frame):
         return frame

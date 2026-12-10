@@ -38,7 +38,12 @@ from amon.provenance import sha256_file
 
 REPO_ID = "meta-llama/Meta-Llama-3-8B-Instruct"
 REVISION = "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2"
-IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "safetensors", "huggingface_hub")
+IMAGE_PYTHON = "3.13"  # the Python requirements.lock was frozen under (.venv)
+# Exactly the distributions the job imports (tests/test_cache_modal.py derives this set
+# from the job's import closure). Their dependencies are held to requirements.lock by
+# installing with the lock as a pip constraints file.
+IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "huggingface_hub")
+ENVIRONMENT_PACKAGES = ("torch", "transformers", "numpy", "huggingface_hub", "modal")
 WEIGHT_PATTERNS = ["config.json", "generation_config.json", "model*.safetensors", "model.safetensors.index.json"]
 DATA_VOLUME = "amon-data-c9c2c6e"
 HF_SECRET = "huggingface"      # Modal Secret holding the Hugging Face token
@@ -63,6 +68,32 @@ def locked_version(lock: Path, package: str) -> str:
     if package not in pins:
         raise RuntimeError(f"requirements.lock has no pin for {package}")
     return pins[package]
+
+
+def environment_versions() -> dict:
+    """Python, torch with torch.version.cuda, transformers, numpy, huggingface_hub and modal."""
+    import importlib.metadata as metadata
+    import platform
+
+    info: dict = {"python": platform.python_version()}
+    for name in ENVIRONMENT_PACKAGES:
+        try:
+            info[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            info[name] = None
+    try:
+        import torch
+
+        info["torch_cuda"] = torch.version.cuda
+    except ImportError:
+        info["torch_cuda"] = None
+    return info
+
+
+def torch_cuda_available() -> bool:
+    import torch
+
+    return bool(torch.cuda.is_available())
 
 
 def require_h100(gpu_name: str) -> None:
@@ -99,7 +130,10 @@ def machine_info() -> dict:
     import importlib.metadata as metadata
 
     info: dict = {"versions": {}}
-    for name in ("torch", "transformers", "numpy", "pandas", "modal"):
+    import platform
+
+    info["python"] = platform.python_version()
+    for name in ("torch", "transformers", "numpy", "pandas", "pyarrow", "huggingface_hub", "modal"):
         try:
             info["versions"][name] = metadata.version(name)
         except metadata.PackageNotFoundError:
@@ -155,6 +189,8 @@ def run_job(
     smoke_image_id: str | None = None,
     cpu_image_id: str | None = None,
     modal_client: str | None = None,
+    cpu_environment: dict | None = None,
+    cuda_available=torch_cuda_available,
     after_split=None,
     pad_id: int = 0,
 ) -> dict:
@@ -163,6 +199,8 @@ def run_job(
     started = time.time()
     if gpu_name is not None:
         require_h100(gpu_name)
+        if not cuda_available():
+            raise PreflightError("torch.cuda.is_available() is false on the GPU container")
     out_dir = Path(out_dir)
     preflight = run_container_preflight(
         inputs_dir, cfg=cfg, gpu_name=gpu_name, data_root=data_root,
@@ -235,6 +273,7 @@ def run_job(
         "cpu_image_id": cpu_image_id,
         "image_id": image_id,
         "modal_client": modal_client,
+        "cpu_stage_environment": cpu_environment,
         "model": {"repo": REPO_ID, "revision": REVISION, "layers": layers, "vectors": ["last", "mean"],
                   "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
                   "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
@@ -307,8 +346,9 @@ if modal is not None:
     data_volume = modal.Volume.from_name(DATA_VOLUME, create_if_missing=True)
     hf_volume = modal.Volume.from_name("amon-hf", create_if_missing=True)
     image = (
-        modal.Image.debian_slim(python_version="3.11")
-        .pip_install(*image_requirements(_ROOT / "requirements.lock"))
+        modal.Image.debian_slim(python_version=IMAGE_PYTHON)
+        .add_local_file(str(_ROOT / "requirements.lock"), "/root/requirements.lock", copy=True)
+        .pip_install(*image_requirements(_ROOT / "requirements.lock"), extra_options="-c /root/requirements.lock")
         .env({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/root/repo/src", "HF_HUB_OFFLINE": "1"})
         .add_local_dir(str(_ROOT / "src"), "/root/repo/src")
         .add_local_dir(str(_ROOT / "configs"), "/root/repo/configs")
@@ -337,11 +377,13 @@ if modal is not None:
         inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
         report = cpu_stage(inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
                            image_id=os.environ.get("MODAL_IMAGE_ID"), smoke_image_id=smoke_image_id or None)
-        return {"image_id": os.environ.get("MODAL_IMAGE_ID"), "checks": {str(c["check"]): c["pass"] for c in report["checks"]}}
+        return {"image_id": os.environ.get("MODAL_IMAGE_ID"), "environment": environment_versions(),
+                "checks": {str(c["check"]): c["pass"] for c in report["checks"]}}
 
     @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=6 * 3600, retries=0,
                   volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
-    def cache_job(commit: str, limit: int, cpu_image_id: str, modal_client: str, smoke_image_id: str = "") -> dict:
+    def cache_job(commit: str, limit: int, cpu_image_id: str, modal_client: str, cpu_environment: dict,
+                  smoke_image_id: str = "") -> dict:
         cfg = _container_env(commit)
         inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
         record = run_job(
@@ -349,6 +391,7 @@ if modal is not None:
             model_loader=lambda: load_monitored(VOLUME_HF),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
             smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id, modal_client=modal_client,
+            cpu_environment=cpu_environment,
             after_split=lambda _split: data_volume.commit(),
         )
         data_volume.commit()
@@ -376,4 +419,4 @@ if modal is not None:
         stage = cpu_preflight.remote(commit, rows, smoke_image_id)
         print(json.dumps(stage, indent=2))
         client = modal.__version__
-        print(json.dumps(cache_job.remote(commit, rows, stage["image_id"], client, smoke_image_id), indent=2, default=str))
+        print(json.dumps(cache_job.remote(commit, rows, stage["image_id"], client, stage["environment"], smoke_image_id), indent=2, default=str))

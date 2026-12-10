@@ -98,11 +98,114 @@ def test_local_refuses_output_under_processed(fx):
 
 
 def test_image_pins_come_from_the_lock():
+    from amon.cache.modal_app import IMAGE_PACKAGES
+
     pins = image_requirements(ROOT / "requirements.lock")
-    lock = (ROOT / "requirements.lock").read_text().splitlines()
-    for name in ("torch", "transformers", "numpy"):
-        pin = next(p for p in pins if p.startswith(f"{name}=="))
-        assert pin in lock
+    lock = set((ROOT / "requirements.lock").read_text().splitlines())
+    assert len(pins) == len(IMAGE_PACKAGES)
+    for pin in pins:
+        assert pin in lock, pin
+    source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
+    assert 'extra_options="-c /root/requirements.lock"' in source
+
+
+def _job_import_closure():
+    """Third-party top-level imports of every amon module the Modal job can import."""
+    import sys
+
+    seen, todo, third = set(), ["amon.cache.modal_app"], set()
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        path = ROOT / "src" / Path(*name.split("."))
+        path = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                names = [node.module] + [f"{node.module}.{a.name}" for a in node.names]
+            for full in names:
+                top = full.split(".")[0]
+                if top == "amon":
+                    for cut in range(len(full.split(".")), 1, -1):
+                        candidate = ".".join(full.split(".")[:cut])
+                        base = ROOT / "src" / Path(*candidate.split("."))
+                        if base.with_suffix(".py").is_file() or (base / "__init__.py").is_file():
+                            todo.append(candidate)
+                            break
+                    for cut in range(1, len(full.split("."))):
+                        package = ".".join(full.split(".")[:cut])
+                        if (ROOT / "src" / Path(*package.split(".")) / "__init__.py").is_file():
+                            todo.append(package)
+                elif top not in sys.stdlib_module_names and top != "__future__":
+                    third.add(top)
+    return seen, third
+
+
+def test_image_packages_are_exactly_the_job_imports():
+    import importlib.metadata as metadata
+
+    from amon.cache.modal_app import IMAGE_PACKAGES
+
+    modules, third = _job_import_closure()
+    assert not any(m.startswith(("amon.data", "amon.probe", "amon.cascade", "amon.density", "amon.registry")) for m in modules)
+    dists = metadata.packages_distributions()
+    imported = {dists[top][0] for top in third}
+    assert imported == set(IMAGE_PACKAGES) | {"modal"}, imported
+
+
+def test_image_python_meets_every_requires_python():
+    """Every distribution the image installs (the job's packages and their dependencies,
+    at the lock versions installed in .venv) accepts the image's Python."""
+    import importlib.metadata as metadata
+
+    from packaging.requirements import Requirement
+    from packaging.specifiers import SpecifierSet
+
+    from amon.cache.modal_app import IMAGE_PACKAGES, IMAGE_PYTHON
+
+    env = {"python_version": IMAGE_PYTHON, "python_full_version": f"{IMAGE_PYTHON}.0", "sys_platform": "linux",
+           "platform_system": "Linux", "platform_machine": "x86_64", "os_name": "posix",
+           "implementation_name": "cpython", "platform_python_implementation": "CPython", "extra": ""}
+    todo, seen, checked, bad = list(IMAGE_PACKAGES), set(), 0, []
+    while todo:
+        name = todo.pop().lower().replace("_", "-")
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            meta = metadata.metadata(name)
+        except metadata.PackageNotFoundError:
+            continue  # Linux-only wheels (nvidia-*, triton) are not installed on the Mac
+        spec = meta.get("Requires-Python")
+        if spec and IMAGE_PYTHON + ".0" not in SpecifierSet(spec):
+            bad.append(f"{name} {meta['Version']} requires Python {spec}")
+        checked += 1
+        for line in metadata.requires(name) or []:
+            req = Requirement(line)
+            if req.marker is None or req.marker.evaluate(env):
+                todo.append(req.name)
+    assert not bad, bad
+    assert checked >= len(IMAGE_PACKAGES)
+
+
+def test_cpu_stage_records_the_environment():
+    from amon.cache.modal_app import environment_versions
+
+    env = environment_versions()
+    assert set(env) == {"python", "torch", "torch_cuda", "transformers", "numpy", "huggingface_hub", "modal"}
+    assert env["torch"] and env["numpy"]
+
+
+def test_gpu_job_stops_when_cuda_is_unavailable(fx):
+    with pytest.raises(PreflightError, match="torch.cuda.is_available"):
+        run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "nocuda",
+                data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom,
+                gpu_name="NVIDIA H100 80GB HBM3", image_id="im-1", cuda_available=lambda: False)
+    assert not (fx.data / "cache" / "nocuda").exists()
 
 
 def test_modal_function_is_h100_bang_with_six_hour_timeout():
@@ -158,7 +261,8 @@ def test_cpu_stage_evaluates_check_9_image_before_any_gpu(fx):
 
 def test_gpu_stage_requires_the_cpu_stage_image(fx):
     kw = dict(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "g",
-              data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom, gpu_name="NVIDIA H100 80GB HBM3")
+              data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom, gpu_name="NVIDIA H100 80GB HBM3",
+              cuda_available=lambda: True)
     with pytest.raises(PreflightError, match="CPU preflight image"):
         run_job(image_id="im-2", cpu_image_id="im-1", **kw)
     with pytest.raises(PreflightError, match="MODAL_IMAGE_ID is not set"):

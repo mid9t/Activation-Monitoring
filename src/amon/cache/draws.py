@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import pandas as pd
 
-from amon.data.textutil import seeded_order
-from amon.splits import STUDY_SEED, limit_items
+from amon.splits import STUDY_SEED, limit_items, order_key
 
 __all__ = ["STUDY_SEED", "keyed_order", "smoke_subset", "verify_sample"]
 
 
 def keyed_order(ids, salt: str, seed: int = STUDY_SEED) -> list[str]:
-    return seeded_order(ids, seed=seed, salt=salt)
+    """Ids sorted by (order_key, id), as amon.data.textutil.seeded_order sorts them."""
+    ordered = [str(item) for item in ids]
+    return sorted(ordered, key=lambda item: (order_key(item, seed, salt), item))
 
 
 def _no_label(table: pd.DataFrame) -> None:
