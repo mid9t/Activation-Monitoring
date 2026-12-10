@@ -11,7 +11,7 @@ data:
 	$(PY) scripts/01_build_data.py
 
 cache:
-	$(PY) scripts/02_cache_activations.py
+	PYTHONPATH=src $(PY) scripts/02_cache_activations.py preflight
 
 llm:
 	$(PY) scripts/03_score_llamaguard.py

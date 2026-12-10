@@ -130,3 +130,9 @@ def test_root_modal_app_cache_step_refuses_before_any_container():
     assert "src/amon/cache/modal_app.py" in ast.unparse(branch.body[0])
     calls = {ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)}
     assert not any(name.startswith("cache_role") for name in calls)
+
+
+def test_make_cache_runs_the_preflight_with_src_on_the_path():
+    text = (ROOT / "Makefile").read_text()
+    recipe = text.split("\ncache:\n", 1)[1].split("\n\n", 1)[0].strip()
+    assert recipe == "PYTHONPATH=src $(PY) scripts/02_cache_activations.py preflight"
