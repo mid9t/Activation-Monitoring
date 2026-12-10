@@ -145,5 +145,9 @@ def test_verify_cli_writes_cache_report(cached, tmp_path):
     report = _script().run_verify(cache_dir=cache, inputs_dir=fx.data / "cache_inputs" / "c9c2c6e",
                                   cfg=cfg_for(fx.data), reports_dir=reports, hidden=16, expect_modal=False)
     assert report["pass"]
-    assert "| transfer | pass |" in (reports / "cache_report.md").read_text()
+    text = (reports / "cache_report.md").read_text()
+    assert "| transfer | pass |" in text
+    from amon.provenance import sha256_file
+
+    assert f"SHA-256 `{sha256_file(cache / 'verify' / 'report.json')}`" in text
     assert json.loads((cache / "verify" / "report.json").read_text())["pass"]

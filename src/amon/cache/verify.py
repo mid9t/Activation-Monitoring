@@ -380,10 +380,13 @@ def write_report(report: dict, cache_dir: Path) -> Path:
 
 
 def cache_report_md(report: dict, cache_dir: Path) -> str:
+    """Written after verify/report.json, whose SHA-256 it records."""
+    report_sha = sha256_file(Path(cache_dir) / "verify" / "report.json")
     lines = [
         "# Step 02 cache report",
         "",
-        f"Cache: `{cache_dir}`. Source: `verify/report.json`. Overall: {'PASS' if report['pass'] else 'FAIL'}.",
+        f"Cache: `{cache_dir}`. Source: `verify/report.json`, SHA-256 `{report_sha}`. "
+        f"Overall: {'PASS' if report['pass'] else 'FAIL'}.",
         f"Rows checked: {report['rows']:,} over {len(report['splits'])} splits.",
         "",
         "| Check | Result | Problems |",
