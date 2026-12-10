@@ -43,7 +43,8 @@ IMAGE_PYTHON = "3.13"  # the Python requirements.lock was frozen under (.venv)
 # from the job's import closure). Their dependencies are held to requirements.lock by
 # installing with the lock as a pip constraints file.
 IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "huggingface_hub")
-ENVIRONMENT_PACKAGES = ("torch", "transformers", "numpy", "huggingface_hub", "modal")
+# modal is not a package in the image: the client version is recorded from the local entrypoint.
+ENVIRONMENT_PACKAGES = ("torch", "transformers", "numpy", "huggingface_hub")
 WEIGHT_PATTERNS = ["config.json", "generation_config.json", "model*.safetensors", "model.safetensors.index.json"]
 DATA_VOLUME = "amon-data-c9c2c6e"
 HF_SECRET = "huggingface-secret"  # Modal Secret holding the Hugging Face token
@@ -144,6 +145,63 @@ def cuda_gpu_name() -> str:
     return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no CUDA device"
 
 
+def snapshot_dir(hf_root: Path) -> Path:
+    """Where huggingface_hub puts the pinned revision under cache_dir=hf_root."""
+    org, name = REPO_ID.split("/")
+    return Path(hf_root) / f"models--{org}--{name}" / "snapshots" / REVISION
+
+
+def weights_list_path(hf_root: Path) -> Path:
+    return Path(hf_root) / "amon" / f"weights_sha256_{REVISION}.txt"
+
+
+def _snapshot_files(snap: Path) -> list[str]:
+    return sorted(str(p.relative_to(snap)) for p in snap.rglob("*") if p.is_file())
+
+
+def write_weights_list(hf_root: Path) -> dict:
+    """SHA-256 of every downloaded file of the pinned revision, written next to the HF cache."""
+    snap = snapshot_dir(hf_root)
+    if not snap.is_dir():
+        raise PreflightError(f"no snapshot at {snap}")
+    files = _snapshot_files(snap)
+    index = snap / "model.safetensors.index.json"
+    if "config.json" not in files or not index.is_file():
+        raise PreflightError("snapshot lacks config.json or model.safetensors.index.json")
+    shards = sorted(set(json.loads(index.read_text())["weight_map"].values()))
+    missing = [shard for shard in shards if shard not in files]
+    if missing:
+        raise PreflightError(f"snapshot lacks shards {missing}")
+    lines = [f"{sha256_file(snap / name)}  {name}" for name in files]
+    out = weights_list_path(hf_root)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(lines) + "\n")
+    return {"snapshot": str(snap), "list": str(out), "list_sha256": sha256_file(out), "files": len(files)}
+
+
+def verify_weights(hf_root: Path) -> dict:
+    """Before loading: the snapshot is the pinned revision's path and every file matches the list."""
+    snap = snapshot_dir(hf_root)
+    listed = weights_list_path(hf_root)
+    if not snap.is_dir():
+        raise PreflightError(f"no snapshot at {snap}")
+    if not listed.is_file():
+        raise PreflightError(f"no weights hash list at {listed}")
+    expected = {}
+    for line in listed.read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        expected[name] = digest
+    files = _snapshot_files(snap)
+    if sorted(expected) != files:
+        raise PreflightError(f"snapshot files differ from the list: extra {sorted(set(files) - set(expected))}, "
+                             f"missing {sorted(set(expected) - set(files))}")
+    bad = [name for name in files if sha256_file(snap / name) != expected[name]]
+    if bad:
+        raise PreflightError(f"weights hash mismatch: {bad}")
+    return {"snapshot": str(snap), "revision": REVISION, "list": str(listed),
+            "list_sha256": sha256_file(listed), "files": len(files)}
+
+
 def load_monitored(cache_dir: Path, device: str = "cuda"):
     """The whole model in bf16, SDPA, eval, deterministic. Weights come from the Volume only.
     run_job checks the hooks on it, then cuts it after the last cached block."""
@@ -169,7 +227,7 @@ def machine_info() -> dict:
     import platform
 
     info["python"] = platform.python_version()
-    for name in ("torch", "transformers", "numpy", "pandas", "pyarrow", "huggingface_hub", "modal"):
+    for name in ("torch", "transformers", "numpy", "pandas", "pyarrow", "huggingface_hub"):
         try:
             info["versions"][name] = metadata.version(name)
         except metadata.PackageNotFoundError:
@@ -227,6 +285,7 @@ def run_job(
     modal_client: str | None = None,
     cpu_environment: dict | None = None,
     cuda_available=torch_cuda_available,
+    weights_check=None,
     after_split=None,
     pad_id: int = 0,
 ) -> dict:
@@ -253,6 +312,7 @@ def run_job(
         n_multiturn=int(cfg["verify_n_multiturn"]), n_longest=int(cfg["verify_n_longest"]),
         salt=cfg["salts"]["verify"], salt_mt=cfg["salts"]["verify_mt"], seed=int(cfg["seed"]),
     )
+    weights = weights_check() if weights_check is not None else None
     load_started = time.time()
     full = model_loader()
     load_seconds = time.time() - load_started
@@ -310,6 +370,7 @@ def run_job(
         "image_id": image_id,
         "modal_client": modal_client,
         "cpu_stage_environment": cpu_environment,
+        "weights": weights,
         "model": {"repo": REPO_ID, "revision": REVISION, "layers": layers, "vectors": ["last", "mean"],
                   "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
                   "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
@@ -389,20 +450,22 @@ if modal is not None:
         modal.Image.debian_slim(python_version=IMAGE_PYTHON)
         .add_local_file(str(_ROOT / "requirements.lock"), "/root/requirements.lock", copy=True)
         .pip_install(*image_requirements(_LOCK), extra_options="-c /root/requirements.lock")
-        .env({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/root/repo/src", "HF_HUB_OFFLINE": "1"})
+        .env({"CUBLAS_WORKSPACE_CONFIG": ":4096:8", "PYTHONPATH": "/root/repo/src"})
         .add_local_dir(str(_ROOT / "src"), "/root/repo/src")
         .add_local_dir(str(_ROOT / "configs"), "/root/repo/configs")
     )
 
     @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])],
                   cpu=4, memory=16384, timeout=2 * 3600, retries=0)
-    def download_weights() -> str:
+    def download_weights() -> dict:
         from huggingface_hub import snapshot_download
 
-        os.environ.pop("HF_HUB_OFFLINE", None)
         path = snapshot_download(REPO_ID, revision=REVISION, cache_dir=str(VOLUME_HF), allow_patterns=WEIGHT_PATTERNS)
+        if Path(path).resolve() != snapshot_dir(VOLUME_HF).resolve():
+            raise PreflightError(f"snapshot_download returned {path}, not {snapshot_dir(VOLUME_HF)}")
+        listed = write_weights_list(VOLUME_HF)
         hf_volume.commit()
-        return path
+        return listed
 
     @app.function(image=image, cpu=2, memory=8192, timeout=900, retries=0)
     def container_import_check() -> dict:
@@ -433,6 +496,7 @@ if modal is not None:
         record = run_job(
             inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
             model_loader=lambda: load_monitored(VOLUME_HF),
+            weights_check=lambda: verify_weights(VOLUME_HF),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
             smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id, modal_client=modal_client,
             cpu_environment=cpu_environment,
@@ -450,10 +514,10 @@ if modal is not None:
         if modal.__version__ != _locked_modal():
             raise SystemExit(f"modal client {modal.__version__} != requirements.lock pin {_locked_modal()}")
         if mode == "imports":
-            print(json.dumps(container_import_check.remote(), indent=2))
+            print(json.dumps({**container_import_check.remote(), "modal_client": modal.__version__}, indent=2))
             return
         if mode == "weights":
-            print(download_weights.remote())
+            print(json.dumps({**download_weights.remote(), "modal_client": modal.__version__}, indent=2))
             return
         if mode == "smoke":
             rows = limit or int(load_yaml(_ROOT / "configs" / "cache.yaml")["smoke_rows_per_split"])

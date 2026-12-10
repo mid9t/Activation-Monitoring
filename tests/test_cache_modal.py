@@ -198,7 +198,7 @@ def test_cpu_stage_records_the_environment():
     from amon.cache.modal_app import environment_versions
 
     env = environment_versions()
-    assert set(env) == {"python", "torch", "torch_cuda", "transformers", "numpy", "huggingface_hub", "modal"}
+    assert set(env) == {"python", "torch", "torch_cuda", "transformers", "numpy", "huggingface_hub"}
     assert env["torch"] and env["numpy"]
 
 
@@ -299,9 +299,11 @@ def test_modal_client_is_pinned_and_recorded(fx):
     out = fx.data / "cache" / "pinned"
     record = run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=out, data_root=fx.data,
                      cfg=cfg_for(fx.data), model_loader=lambda: script.tiny_llama(24), gpu_name=None,
-                     modal_client=pin, limit=1)
+                     modal_client=pin, limit=1, weights_check=lambda: {"list_sha256": "ab" * 32})
     assert record["modal_client"] == pin
-    assert json.loads((out / "manifest.json").read_text())["modal_client"] == pin
+    manifest = json.loads((out / "manifest.json").read_text())
+    assert manifest["modal_client"] == pin
+    assert manifest["weights"] == {"list_sha256": "ab" * 32}
 
 
 def test_hf_secret_name_and_key():
@@ -364,3 +366,92 @@ def test_every_modal_function_has_no_retries():
     assert names == {"download_weights", "container_import_check", "cpu_preflight", "cache_job"}
     for args, name in decorators:
         assert "retries=0" in args, name
+
+
+def _fake_snapshot(root):
+    from amon.cache.modal_app import snapshot_dir
+
+    snap = snapshot_dir(root)
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}")
+    (snap / "generation_config.json").write_text("{}")
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors", "b": "model-00002-of-00002.safetensors"}}))
+    for name in ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"):
+        (snap / name).write_bytes(name.encode() * 10)
+    return snap
+
+
+def test_weights_hash_list_is_written_and_verified(tmp_path):
+    from amon.cache.modal_app import REVISION, verify_weights, weights_list_path, write_weights_list
+    from amon.provenance import sha256_file
+
+    snap = _fake_snapshot(tmp_path)
+    assert snap.name == REVISION and snap.parent.name == "snapshots"
+    written = write_weights_list(tmp_path)
+    assert written["files"] == 5
+    assert written["list_sha256"] == sha256_file(weights_list_path(tmp_path))
+    checked = verify_weights(tmp_path)
+    assert checked["list_sha256"] == written["list_sha256"] and checked["revision"] == REVISION
+
+    (snap / "model-00002-of-00002.safetensors").write_bytes(b"tampered")
+    with pytest.raises(PreflightError, match="hash mismatch"):
+        verify_weights(tmp_path)
+
+
+def test_weights_check_refuses_extra_files_missing_list_and_missing_shards(tmp_path):
+    from amon.cache.modal_app import verify_weights, weights_list_path, write_weights_list
+
+    with pytest.raises(PreflightError, match="no snapshot"):
+        verify_weights(tmp_path)
+    snap = _fake_snapshot(tmp_path)
+    with pytest.raises(PreflightError, match="no weights hash list"):
+        verify_weights(tmp_path)
+    write_weights_list(tmp_path)
+    (snap / "extra.bin").write_bytes(b"x")
+    with pytest.raises(PreflightError, match="extra"):
+        verify_weights(tmp_path)
+    (snap / "extra.bin").unlink()
+    (snap / "model-00001-of-00002.safetensors").unlink()
+    weights_list_path(tmp_path).unlink()
+    with pytest.raises(PreflightError, match="lacks shards"):
+        write_weights_list(tmp_path)
+
+
+def test_gpu_job_checks_weights_before_loading(fx):
+    def bad_weights():
+        raise PreflightError("weights hash mismatch: x")
+
+    with pytest.raises(PreflightError, match="weights hash mismatch"):
+        run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "w",
+                data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom, gpu_name=None,
+                weights_check=bad_weights, limit=1)
+
+
+def test_image_env_is_online_and_the_model_loads_local_files_only(monkeypatch):
+    import transformers
+
+    from amon.cache import modal_app
+
+    source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
+    assert "HF_HUB_OFFLINE" not in source
+    seen = {}
+
+    class _Model:
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+    def fake(repo, **kwargs):
+        seen.update(kwargs, repo=repo)
+        return _Model()
+
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", fake)
+    import torch
+
+    monkeypatch.setattr(torch, "use_deterministic_algorithms", lambda *args, **kwargs: None)
+    modal_app.load_monitored(Path("/hf"), device="cpu")
+    assert seen["local_files_only"] is True
+    assert seen["revision"] == modal_app.REVISION and seen["cache_dir"] == "/hf"

@@ -55,6 +55,7 @@ def write_cache_manifest(cache_dir: Path, *, cfg: dict, expected: dict, runs: li
         "model": last["model"],
         "machine": last["machine"],
         "modal_client": last.get("modal_client"),
+        "weights": last.get("weights"),
         "draws": draws,
         "splits": per_split,
         "runs": [

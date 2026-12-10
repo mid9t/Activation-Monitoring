@@ -287,6 +287,8 @@ def check_manifest(cache_dir: Path) -> dict:
             problems.append(f"manifest model has no {key}")
     if not manifest.get("config_sha256") or not manifest.get("draws", {}).get("seed"):
         problems.append("manifest has no config hash or seed")
+    if manifest.get("machine", {}).get("gpu") and not (manifest.get("weights") or {}).get("list_sha256"):
+        problems.append("manifest has no weights hash list SHA-256 for a GPU run")
     if not manifest.get("machine", {}).get("versions"):
         problems.append("manifest has no library versions")
     for split, info in manifest.get("splits", {}).items():
