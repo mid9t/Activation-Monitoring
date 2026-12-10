@@ -54,11 +54,12 @@ def write_cache_manifest(cache_dir: Path, *, cfg: dict, expected: dict, runs: li
         "config_sha256": config_sha256(cfg),
         "model": last["model"],
         "machine": last["machine"],
+        "modal_client": last.get("modal_client"),
         "draws": draws,
         "splits": per_split,
         "runs": [
             {k: run.get(k) for k in ("kind", "started", "seconds", "gpu_hours", "list_cost_usd", "image_id",
-                                     "cpu_image_id", "determinism", "hooks", "model_checks")}
+                                     "cpu_image_id", "modal_client", "determinism", "hooks", "model_checks")}
             for run in runs
         ],
     }

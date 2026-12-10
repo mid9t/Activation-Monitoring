@@ -255,6 +255,8 @@ def check_machine_type(runs: list[dict], expect_modal: bool) -> dict:
     for run in runs:
         if "H100" not in str(run["machine"].get("gpu")):
             problems.append(f"run {run['started']}: GPU {run['machine'].get('gpu')}")
+        if not run.get("modal_client"):
+            problems.append(f"run {run['started']}: no Modal client version recorded")
         if run["model"]["compute_dtype"] != "bfloat16" or run["model"]["storage_dtype"] != "float16":
             problems.append(f"run {run['started']}: dtypes {run['model']['compute_dtype']}/{run['model']['storage_dtype']}")
     if len(images) != 1 or None in images:

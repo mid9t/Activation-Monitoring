@@ -176,3 +176,32 @@ def test_entrypoint_runs_cpu_preflight_before_the_gpu_job():
     assert len(gpu_calls) == 1 and gpu_calls[0].lineno > cpu_line
     assert "stage['image_id']" in ast.unparse(gpu_calls[0])
     assert DATA_VOLUME == "amon-data-c9c2c6e"
+
+
+def test_modal_client_is_pinned_and_recorded(fx):
+    from amon.cache.modal_app import locked_version
+
+    pin = locked_version(ROOT / "requirements.lock", "modal")
+    assert pin == "1.7.0"
+    try:
+        import modal
+    except ImportError:
+        modal = None
+    if modal is not None:
+        assert modal.__version__ == pin
+    script = _script()
+    out = fx.data / "cache" / "pinned"
+    record = run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=out, data_root=fx.data,
+                     cfg=cfg_for(fx.data), model_loader=lambda: script.tiny_llama(24), gpu_name=None,
+                     modal_client=pin, limit=1)
+    assert record["modal_client"] == pin
+    assert json.loads((out / "manifest.json").read_text())["modal_client"] == pin
+
+
+def test_hf_secret_name_and_key():
+    from amon.cache.modal_app import HF_SECRET, HF_SECRET_KEY
+
+    assert (HF_SECRET, HF_SECRET_KEY) == ("huggingface", "HF_TOKEN")
+    source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
+    assert "modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])" in source
+    assert 'os.environ["HF_TOKEN"]' not in source and "environ.get(\"HF_TOKEN" not in source

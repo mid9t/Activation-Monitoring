@@ -41,6 +41,8 @@ REVISION = "8afb486c1db24fe5011ec46dfbe5b5dccdb575c2"
 IMAGE_PACKAGES = ("torch", "transformers", "numpy", "pandas", "pyarrow", "PyYAML", "safetensors", "huggingface_hub")
 WEIGHT_PATTERNS = ["config.json", "generation_config.json", "model*.safetensors", "model.safetensors.index.json"]
 DATA_VOLUME = "amon-data-c9c2c6e"
+HF_SECRET = "huggingface"      # Modal Secret holding the Hugging Face token
+HF_SECRET_KEY = "HF_TOKEN"     # the key huggingface_hub reads; the code never reads or logs its value
 VOLUME_DATA_ROOT = Path("/vol")
 VOLUME_HF = Path("/hf")
 GPU_USD_PER_HOUR = 4.29
@@ -54,6 +56,13 @@ def image_requirements(lock: Path) -> list[str]:
     if missing:
         raise RuntimeError(f"requirements.lock has no pin for {missing}")
     return [f"{name}=={pins[name]}" for name in IMAGE_PACKAGES]
+
+
+def locked_version(lock: Path, package: str) -> str:
+    pins = dict(re.findall(r"^([A-Za-z0-9_.\-]+)==(\S+)$", Path(lock).read_text(), flags=re.M))
+    if package not in pins:
+        raise RuntimeError(f"requirements.lock has no pin for {package}")
+    return pins[package]
 
 
 def require_h100(gpu_name: str) -> None:
@@ -145,6 +154,7 @@ def run_job(
     image_id: str | None = None,
     smoke_image_id: str | None = None,
     cpu_image_id: str | None = None,
+    modal_client: str | None = None,
     after_split=None,
     pad_id: int = 0,
 ) -> dict:
@@ -224,6 +234,7 @@ def run_job(
         "container_preflight": {str(c["check"]): c["pass"] for c in preflight["checks"]},
         "cpu_image_id": cpu_image_id,
         "image_id": image_id,
+        "modal_client": modal_client,
         "model": {"repo": REPO_ID, "revision": REVISION, "layers": layers, "vectors": ["last", "mean"],
                   "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
                   "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
@@ -289,6 +300,9 @@ except ImportError:  # the Mac venv has no modal; tests import run_job without i
 
 if modal is not None:
     _ROOT = Path(__file__).resolve().parents[3]
+
+    def _locked_modal() -> str:
+        return locked_version(_ROOT / "requirements.lock", "modal")
     app = modal.App("amon-step02-cache")
     data_volume = modal.Volume.from_name(DATA_VOLUME, create_if_missing=True)
     hf_volume = modal.Volume.from_name("amon-hf", create_if_missing=True)
@@ -300,7 +314,7 @@ if modal is not None:
         .add_local_dir(str(_ROOT / "configs"), "/root/repo/configs")
     )
 
-    @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name("huggingface")],
+    @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])],
                   cpu=4, memory=16384, timeout=2 * 3600)
     def download_weights() -> str:
         from huggingface_hub import snapshot_download
@@ -327,14 +341,14 @@ if modal is not None:
 
     @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=6 * 3600, retries=0,
                   volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
-    def cache_job(commit: str, limit: int, cpu_image_id: str, smoke_image_id: str = "") -> dict:
+    def cache_job(commit: str, limit: int, cpu_image_id: str, modal_client: str, smoke_image_id: str = "") -> dict:
         cfg = _container_env(commit)
         inputs_dir, out_dir = _volume_paths(cfg, commit, limit)
         record = run_job(
             inputs_dir=inputs_dir, out_dir=out_dir, data_root=VOLUME_DATA_ROOT, cfg=cfg,
             model_loader=lambda: load_monitored(VOLUME_HF),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"),
-            smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id,
+            smoke_image_id=smoke_image_id or None, cpu_image_id=cpu_image_id, modal_client=modal_client,
             after_split=lambda _split: data_volume.commit(),
         )
         data_volume.commit()
@@ -346,6 +360,8 @@ if modal is not None:
         if status.stdout.strip():
             raise SystemExit("commit first: a Modal run must name a clean commit")
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        if modal.__version__ != _locked_modal():
+            raise SystemExit(f"modal client {modal.__version__} != requirements.lock pin {_locked_modal()}")
         if mode == "weights":
             print(download_weights.remote())
             return
@@ -359,4 +375,5 @@ if modal is not None:
             raise SystemExit(f"unknown mode {mode}")
         stage = cpu_preflight.remote(commit, rows, smoke_image_id)
         print(json.dumps(stage, indent=2))
-        print(json.dumps(cache_job.remote(commit, rows, stage["image_id"], smoke_image_id), indent=2, default=str))
+        client = modal.__version__
+        print(json.dumps(cache_job.remote(commit, rows, stage["image_id"], client, smoke_image_id), indent=2, default=str))
