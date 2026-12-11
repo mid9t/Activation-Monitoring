@@ -187,7 +187,8 @@ def prompt_ids(inputs, split_arrays, row: int, offset: int) -> np.ndarray:
 
 
 def prompt_sha256(ids: np.ndarray) -> str:
-    """SHA-256 of the prompt's token ids as little-endian int32."""
+    """SHA-256 of the prompt's token ids (head + segment + tail, as the model reads them, before the
+    3 fixed category tokens) as little-endian int32. Never of rendered text."""
     return hashlib.sha256(np.asarray(ids, dtype="<i4").tobytes()).hexdigest()
 
 

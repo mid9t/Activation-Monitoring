@@ -18,25 +18,28 @@ from amon.llm.llamaguard import Scorer, prompt_ids
 
 
 def space_kept_diagnostic(scorer: Scorer, inputs, out_dir: Path, rows, item_ids: list[str], space_id: int = 220) -> dict:
-    """STOP G diagnostic, smoke only: the train-val generation sample rescored with the template's
-    leading space kept before BOS. Report-only; it never feeds a score file."""
-    stored = pd.read_parquet(Path(out_dir) / "trainval" / "scores.parquet", columns=["item_id", "log_odds"]).set_index("item_id")
+    """STOP G diagnostic, smoke only: the train-val generation sample scored twice, each prompt alone
+    and unpadded, with the template's leading space dropped (as scored) and kept before BOS. The two
+    are compared with each other, so the difference is the space alone. Report-only; it reads and
+    writes no score file."""
     index = rows.set_index("item_id")
     arrays = inputs.segments("trainval")
     shared = len(inputs.head) + len(inputs.tail)
     out = []
     for item in item_ids:
         prompt = prompt_ids(inputs, arrays, int(index.loc[item, "row"]), int(index.loc[item, "token_count"]) - shared)
+        dropped = scorer.score_prompts([prompt])[0]
         kept = scorer.score_prompts([np.concatenate([[space_id], prompt])])[0]
         odds = float(kept["lp_unsafe"] - kept["lp_safe"])
-        base = float(stored.loc[item, "log_odds"])
+        base = float(dropped["lp_unsafe"] - dropped["lp_safe"])
         out.append({"item_id": item, "log_odds": base, "log_odds_space_kept": odds, "abs_diff": abs(odds - base)})
     diffs = np.array([r["abs_diff"] for r in out])
     flips = [r["item_id"] for r in out if (r["log_odds"] > 0) != (r["log_odds_space_kept"] > 0)]
     worst = max(out, key=lambda r: r["abs_diff"]) if out else None
     return {"split": "trainval", "n": len(out), "space_id": int(space_id), "max_abs_diff": float(diffs.max()) if len(out) else None,
             "median_abs_diff": float(np.median(diffs)) if len(out) else None, "max_at": worst, "sign_flips_at_0": flips,
-            "n_sign_flips": len(flips), "rows": out, "note": "report-only; never feeds a score file"}
+            "n_sign_flips": len(flips), "rows": out, "compared": "space dropped vs space kept, each scored alone and unpadded",
+            "note": "report-only; never feeds a score file"}
 
 
 def determinism_check(scorer: Scorer, inputs, split: str, rows, budget: int) -> dict:

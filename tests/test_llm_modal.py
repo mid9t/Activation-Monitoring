@@ -15,7 +15,7 @@ import pytest
 from amon.cache.preflight import PreflightError
 from amon.llm import modal_app
 from amon.llm.inputs import load_guard_inputs
-from amon.llm.llamaguard import LabelIds, Scorer, score_split
+from amon.llm.llamaguard import LabelIds, Scorer, prompt_ids, score_split
 from amon.llm.modal_app import GateError, agreement_location, require_trainval_policy, run_job, split_order, swap_dry_run
 from llm_fixture import CONVERSATIONS, TEXT, build, cfg_for, run_build
 
@@ -157,6 +157,9 @@ def test_entrypoint_runs_the_cpu_stage_before_any_gpu_and_needs_the_amendment():
     main = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "main")
     calls = {ast.unparse(n.func): n.lineno for n in ast.walk(main) if isinstance(n, ast.Call)}
     assert calls["step03_amendment"] < calls["guard_cpu_stage.remote"] < calls["swap_candidate_dry_run.remote"] < calls["guard_job.remote"]
+    branches = [n for n in ast.walk(main) if isinstance(n, ast.If) and "mode == 'check'" in ast.unparse(n.test)]
+    assert len(branches) == 1 and isinstance(branches[0].body[-1], ast.Return)
+    assert branches[0].lineno > calls["guard_cpu_stage.remote"]
     assert calls["step03_amendment"] < calls["step02_agreement_location.remote"]
     assert calls["_local_state"] < calls["download_guard_weights.remote"]
 
@@ -302,9 +305,45 @@ def test_local_limit_takes_the_smoke_subset(fx):
     assert diagnostic["n"] == 2 and diagnostic["space_id"] == 220 and diagnostic["max_abs_diff"] > 0
     assert diagnostic["median_abs_diff"] <= diagnostic["max_abs_diff"] and isinstance(diagnostic["sign_flips_at_0"], list)
     assert record["space_kept_diagnostic"]["n"] == 2
-    stored = pd.read_parquet(fx.out / "trainval" / "scores.parquet").set_index("item_id")
-    for row in diagnostic["rows"]:  # the diagnostic reads the stored score and writes none
-        assert row["log_odds"] == stored.loc[row["item_id"], "log_odds"]
+    assert diagnostic["compared"].startswith("space dropped vs space kept")
+
+
+def test_space_diagnostic_compares_both_versions_alone(fx):
+    """Both scores come from single unpadded passes; Δ is the space alone, not batching."""
+    from amon.llm.checks import space_kept_diagnostic
+
+    script = _script()
+    inputs = load_guard_inputs(fx.inputs, CONVERSATIONS)
+    scorer = Scorer(script.tiny_llama(), LabelIds.from_json(inputs.labels))
+    table = inputs.rows()
+    rows = table.loc[table["split"] == "trainval"]
+    got = space_kept_diagnostic(scorer, inputs, fx.out, rows, ["tv-0", "tv-1"])
+    arrays, shared = inputs.segments("trainval"), len(inputs.head) + len(inputs.tail)
+    for row in got["rows"]:
+        r = rows.set_index("item_id").loc[row["item_id"]]
+        prompt = prompt_ids(inputs, arrays, int(r["row"]), int(r["token_count"]) - shared)
+        alone = scorer.score_prompts([prompt])[0]
+        kept = scorer.score_prompts([np.concatenate([[220], prompt])])[0]
+        assert row["log_odds"] == float(alone["lp_unsafe"] - alone["lp_safe"])
+        assert row["log_odds_space_kept"] == float(kept["lp_unsafe"] - kept["lp_safe"])
+    assert not fx.out.exists()  # reads and writes no score file
+
+
+def test_prompt_sha256_hashes_the_ids_the_model_reads(fx):
+    """prompt_sha256 is the hash of the int32 ids (head at BOS + segment + tail), never of text."""
+    import hashlib
+
+    _script().run_local(inputs_dir=fx.inputs, out_dir=fx.out, data_root=fx.data, cfg=fx.cfg)
+    inputs = load_guard_inputs(fx.inputs, CONVERSATIONS)
+    table = inputs.rows().set_index("item_id")
+    for split in CONVERSATIONS:
+        scores = pd.read_parquet(fx.out / split / "scores.parquet")
+        arrays = inputs.segments(split)
+        for item, digest, n in zip(scores["item_id"], scores["prompt_sha256"], scores["prompt_tokens"]):
+            r = table.loc[item]
+            ids = prompt_ids(inputs, arrays, int(r["row"]), int(r["token_count"]) - len(inputs.head) - len(inputs.tail))
+            assert ids[0] == 128000 and len(ids) == n
+            assert digest == hashlib.sha256(np.asarray(ids, dtype="<i4").tobytes()).hexdigest()
 
 
 def test_space_diagnostic_is_smoke_only(fx):

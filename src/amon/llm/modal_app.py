@@ -1,5 +1,6 @@
 """Step 03 on Modal: Llama Guard scoring on step 02's image, unchanged (D9).
 
+    modal run src/amon/llm/modal_app.py --mode check       # CPU stage only: uploaded inputs and image id
     modal run src/amon/llm/modal_app.py --mode weights     # CPU: Llama-Guard-3-8B into Volume amon-hf
     modal run src/amon/llm/modal_app.py --mode smoke       # CPU stage, then H100!: 500 rows per split
     modal run src/amon/llm/modal_app.py --mode full --smoke-image-id im-...
@@ -122,6 +123,8 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
             enforce_gates: bool = True, pad_id: int = 0, space_diagnostic: bool = False) -> dict:
     """Preflight, then score every split. `gpu_name=None` is the local CPU entrypoint, where check 9
     is recorded as skipped. `enforce_gates=False` is only for a random model on the CPU."""
+    if space_diagnostic and not limit:
+        raise ValueError("the space-kept diagnostic runs in the smoke session only")
     started, started_at = time.time(), _now()
     commit = lambda what: after_split(what) if after_split is not None else None  # noqa: E731
     cuda_is_available = None
@@ -188,18 +191,18 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
         commit(split)
         if enforce_gates and not manifest["gates"]["pass"]:
             raise GateError(f"{split} failed a format gate: {json.dumps(manifest['gates'])}")
+    if space_diagnostic and not limit:
+        raise ValueError("the space-kept diagnostic runs in the smoke session only")
+    sample = list(dict.fromkeys([*draws["sample"], *draws["longest"]]))
+    model_checks = {"agreement": agreement_check(scorer, inputs, out_dir, table, sample, cfg),
+                    "prefixes": prefix_check(scorer, inputs, out_dir, table, draws["multiturn"], cfg)}
     diagnostic = None
     if space_diagnostic:
-        if not limit:
-            raise ValueError("the space-kept diagnostic runs in the smoke session only")
         first = order[0]
         diagnostic = space_kept_diagnostic(scorer, inputs, out_dir, table.loc[table["split"] == first],
                                            splits[first]["draws"]["generate_ids"])
         write_json(out_dir / "diagnostics" / "space_kept_trainval.json", diagnostic)
         commit("diagnostic")
-    sample = list(dict.fromkeys([*draws["sample"], *draws["longest"]]))
-    model_checks = {"agreement": agreement_check(scorer, inputs, out_dir, table, sample, cfg),
-                    "prefixes": prefix_check(scorer, inputs, out_dir, table, draws["multiturn"], cfg)}
     seconds = time.time() - started
     hours = seconds / 3600 if gpu_name is not None else 0.0
     tokens, score_seconds = sum(m["tokens"] for m in splits.values()), sum(m["seconds"] for m in splits.values())
@@ -419,7 +422,7 @@ if modal is not None:
         from amon.cache.config import TAG
         from amon.config import load_yaml, repo_root
 
-        if mode not in ("weights", "smoke", "full", "agreement", "swap"):
+        if mode not in ("check", "weights", "smoke", "full", "agreement", "swap"):
             raise SystemExit(f"unknown mode {mode}")
         commit, client = _local_state()
         if mode == "weights":
@@ -440,6 +443,8 @@ if modal is not None:
         tag = subprocess.run(["git", "rev-parse", f"{TAG}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
         stage = guard_cpu_stage.remote(commit, pins, rows, smoke_image_id)
         print(json.dumps(stage, indent=2))
+        if mode == "check":  # the CPU stage alone: uploaded files and image id, before any GPU
+            return
         if mode == "swap":
             print(json.dumps(swap_candidate_dry_run.remote(commit), indent=2))
             return
