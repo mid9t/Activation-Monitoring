@@ -363,7 +363,7 @@ def test_every_modal_function_has_no_retries():
     source = (ROOT / "src" / "amon" / "cache" / "modal_app.py").read_text()
     decorators = re.findall(r"@app\.function\((.*?)\)\n    def (\w+)", source, flags=re.S)
     names = {name for _args, name in decorators}
-    assert names == {"download_weights", "container_import_check", "cpu_preflight", "cache_job"}
+    assert names == {"download_weights", "container_import_check", "cpu_preflight", "cache_job", "compare_copies"}
     for args, name in decorators:
         assert "retries=0" in args, name
 

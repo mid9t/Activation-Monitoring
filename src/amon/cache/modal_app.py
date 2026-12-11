@@ -32,6 +32,7 @@ from amon.cache.draws import smoke_subset, verify_sample
 from amon.cache.extract import cache_split, check_and_cast, forward_reads, pack_batches, truncate
 from amon.cache.preflight import PreflightError, check_machine, run_container_preflight
 from amon.cache.manifest import write_cache_manifest
+from amon.cache.pull import compare_dirs
 from amon.cache.reads import read_step02
 from amon.cache.verify import _row_tokens, agreement_check, hooks_check, prefix_check, verify_files, write_report
 from amon.provenance import sha256_file
@@ -101,7 +102,7 @@ CONTAINER_LOCK = Path("/root/requirements.lock")  # the image copies the lock he
 # Every amon module the job imports, checked in a CPU container before any download or GPU.
 IMPORT_CHECK_MODULES = (
     "amon.cache.config", "amon.cache.draws", "amon.cache.extract", "amon.cache.manifest",
-    "amon.cache.modal_app", "amon.cache.preflight", "amon.cache.reads", "amon.cache.verify",
+    "amon.cache.modal_app", "amon.cache.preflight", "amon.cache.pull", "amon.cache.reads", "amon.cache.verify",
     "amon.config", "amon.guard", "amon.provenance", "amon.splits",
     "torch", "transformers", "numpy", "pandas", "pyarrow", "yaml", "huggingface_hub",
 )
@@ -505,14 +506,30 @@ if modal is not None:
         data_volume.commit()
         return record
 
+    @app.function(image=image, cpu=4, memory=16384, timeout=3600, retries=0,
+                  volumes={str(VOLUME_DATA_ROOT): data_volume})
+    def compare_copies(old_rel: str, new_rel: str, splits: list[str]) -> dict:
+        """Byte comparison of two cache copies on the Volume; neither leaves Modal."""
+        old, new = VOLUME_DATA_ROOT / old_rel, VOLUME_DATA_ROOT / new_rel
+        for path in (old, new):
+            if not path.resolve().is_relative_to((VOLUME_DATA_ROOT / "cache").resolve()) or not path.is_dir():
+                raise ValueError(f"{path} is not a cache directory on the Volume")
+        return compare_dirs(old, new, splits)
+
     @app.local_entrypoint()
-    def main(mode: str = "smoke", limit: int = 0, smoke_image_id: str = ""):
+    def main(mode: str = "smoke", limit: int = 0, smoke_image_id: str = "", old_dir: str = "", new_dir: str = "",
+             splits: str = ""):
         status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True, check=True)
         if status.stdout.strip():
             raise SystemExit("commit first: a Modal run must name a clean commit")
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         if modal.__version__ != _locked_modal():
             raise SystemExit(f"modal client {modal.__version__} != requirements.lock pin {_locked_modal()}")
+        if mode == "compare":
+            if not (old_dir and new_dir and splits):
+                raise SystemExit("--old-dir, --new-dir and --splits are required")
+            print(json.dumps(compare_copies.remote(old_dir, new_dir, splits.split(",")), indent=2))
+            return
         if mode == "imports":
             print(json.dumps({**container_import_check.remote(), "modal_client": modal.__version__}, indent=2))
             return

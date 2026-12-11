@@ -381,7 +381,61 @@ def write_report(report: dict, cache_dir: Path) -> Path:
     return path
 
 
-def cache_report_md(report: dict, cache_dir: Path) -> str:
+def _layer_peaks(manifest: dict) -> dict[str, float]:
+    """Largest |value| before the float16 cast, per layer, over every split and vector."""
+    peaks: dict[str, float] = {}
+    for info in manifest.get("splits", {}).values():
+        for key, value in (info.get("peaks") or {}).items():
+            layer = key.split("_")[-1]
+            peaks[layer] = max(peaks.get(layer, 0.0), float(value))
+    return dict(sorted(peaks.items()))
+
+
+def _details(report: dict, cache_dir: Path) -> list[str]:
+    manifest_path = Path(cache_dir) / "manifest.json"
+    if not manifest_path.is_file():
+        return []
+    manifest = json.loads(manifest_path.read_text())
+    commits = manifest.get("commits", {})
+    by_name = {c["name"]: c for c in report["checks"]}
+    agreement, prefixes = by_name.get("agreement", {}), by_name.get("prefixes", {})
+    lines = [
+        "",
+        "## Provenance",
+        "",
+        f"- Code commit `{commits.get('code')}` (clean: {commits.get('code_dirty') is False}); "
+        f"build commit `{commits.get('build')}`; gate1-prereg tag commit `{commits.get('gate1_prereg_tag')}` (manifest.json).",
+        f"- Weights hash list SHA-256 `{(manifest.get('weights') or {}).get('list_sha256')}`; "
+        f"Modal client {manifest.get('modal_client')}; machine {manifest.get('machine', {}).get('nvidia_smi')} (manifest.json).",
+        "",
+        "## Model checks (from the run record, kept in verify/report.json)",
+        "",
+        f"- Agreement: {agreement.get('items')} items, minimum cosine {agreement.get('min_cosine')}, "
+        f"largest absolute difference {agreement.get('max_abs_diff')}: {'pass' if agreement.get('pass') else 'FAIL'}.",
+        f"- Prefixes: {prefixes.get('conversations')} conversations, {prefixes.get('prefixes')} prefixes, "
+        f"minimum cosine {prefixes.get('min_cosine')}: {'pass' if prefixes.get('pass') else 'FAIL'}.",
+        "",
+        "## Overflow: largest |value| before the float16 cast, per layer (manifest.json splits.*.peaks; limit 65,504)",
+        "",
+        "| Layer | Max |",
+        "| --- | --- |",
+    ]
+    lines += [f"| {layer} | {value:.4g} |" for layer, value in _layer_peaks(manifest).items()]
+    lines += ["", "## Splits (manifest.json)", "", "| Split | Rows | Tokens | Readings |", "| --- | ---: | ---: | ---: |"]
+    totals = [0, 0, 0]
+    for split, info in sorted(manifest.get("splits", {}).items()):
+        lines.append(f"| {split} | {info['rows']:,} | {info['tokens']:,} | {info['readings']:,} |")
+        totals = [totals[0] + info["rows"], totals[1] + info["tokens"], totals[2] + info["readings"]]
+    lines.append(f"| total | {totals[0]:,} | {totals[1]:,} | {totals[2]:,} |")
+    lines += ["", "## Runs (manifest.json runs)", "",
+              "| Kind | Started | GPU hours | List cost USD | Image | CPU-stage image |", "| --- | --- | ---: | ---: | --- | --- |"]
+    for run in manifest.get("runs", []):
+        lines.append(f"| {run.get('kind')} | {run.get('started')} | {run.get('gpu_hours'):.4f} | {run.get('list_cost_usd')} "
+                     f"| `{run.get('image_id')}` | `{run.get('cpu_image_id')}` |")
+    return lines
+
+
+def cache_report_md(report: dict, cache_dir: Path, extra: list[str] | None = None) -> str:
     """Written after verify/report.json, whose SHA-256 it records."""
     report_sha = sha256_file(Path(cache_dir) / "verify" / "report.json")
     lines = [
@@ -397,4 +451,6 @@ def cache_report_md(report: dict, cache_dir: Path) -> str:
     for check in report["checks"]:
         state = "skipped" if check.get("skipped") else ("pass" if check["pass"] else "FAIL")
         lines.append(f"| {check['name']} | {state} | {'; '.join(check['problems'][:3]) or '-'} |")
+    lines += _details(report, cache_dir)
+    lines += extra or []
     return "\n".join(lines) + "\n"
