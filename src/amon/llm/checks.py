@@ -43,15 +43,20 @@ def space_kept_diagnostic(scorer: Scorer, inputs, out_dir: Path, rows, item_ids:
 
 
 def determinism_check(scorer: Scorer, inputs, split: str, rows, budget: int) -> dict:
-    """The split's longest single-turn batch, run twice: the bytes must be identical."""
+    """The split's largest packed single-turn batch (most padded tokens: rows x longest row; ties go
+    to the earlier batch), run twice: the bytes must be identical."""
     single = rows.loc[~rows["is_multiturn"]].reset_index(drop=True)
     n_suffix = len(scorer.labels.suffix)
-    batch = pack_batches((single["token_count"].to_numpy() + n_suffix).tolist(), budget)[-1]
+    lengths = (single["token_count"].to_numpy() + n_suffix).tolist()
+    batches = pack_batches(lengths, budget)
+    padded = [len(b) * max(lengths[i] for i in b) for b in batches]
+    batch = batches[padded.index(max(padded))]
     arrays = inputs.segments(split)
     shared = len(inputs.head) + len(inputs.tail)
     prompts = [prompt_ids(inputs, arrays, int(single["row"].iat[i]), int(single["token_count"].iat[i]) - shared) for i in batch]
     digests = [hashlib.sha256(scorer.score_prompts(prompts).tobytes()).hexdigest() for _ in range(2)]
-    return {"split": split, "rows": len(batch), "identical": digests[0] == digests[1], "sha256": digests}
+    return {"split": split, "rows": len(batch), "padded_tokens": max(padded), "batches": len(batches),
+            "identical": digests[0] == digests[1], "sha256": digests}
 
 
 class _Extremes:

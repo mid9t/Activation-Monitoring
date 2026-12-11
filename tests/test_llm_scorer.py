@@ -264,3 +264,23 @@ def test_generate_check_runs_on_the_model(scorer, inputs):
     with torch.inference_mode():
         first = int(scorer.model(input_ids=torch.as_tensor(prompts[0].astype(np.int64)).unsqueeze(0)).logits[0, -1].argmax())
     assert got["rows"][0]["ids"][0] == first
+
+
+def test_determinism_repeats_the_largest_packed_batch(scorer, inputs, monkeypatch):
+    """Not the last batch (which can hold one long row): the one with the most padded tokens."""
+    import amon.llm.checks as checks
+
+    rows = inputs.rows()
+    single = rows.loc[~rows["is_multiturn"]].reset_index(drop=True)
+    lengths = (single["token_count"].to_numpy() + 3).tolist()
+    order = sorted(range(len(lengths)), key=lambda i: lengths[i])
+    big, last = order[:-1], [order[-1]]  # several shorter rows, then the longest row alone
+    assert len(big) * max(lengths[i] for i in big) > lengths[last[0]]
+    monkeypatch.setattr(checks, "pack_batches", lambda lengths_, budget: [big, last])
+    seen = []
+    real = scorer.score_prompts
+    monkeypatch.setattr(scorer, "score_prompts", lambda prompts: seen.append(len(prompts)) or real(prompts))
+    got = checks.determinism_check(scorer, inputs, "heldout_A2", rows, 120)
+    assert got["identical"] and got["rows"] == len(big) and got["batches"] == 2
+    assert got["padded_tokens"] == len(big) * max(lengths[i] for i in big)
+    assert seen == [len(big), len(big)]
