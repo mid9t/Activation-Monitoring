@@ -2,6 +2,9 @@
 
     python scripts/03a_guard_inputs.py build
         Writes $AMON_DATA/guard_inputs/<model>/<build>/ from a clean tree. Never overwrites.
+    python scripts/03a_guard_inputs.py preflight [--stage stop_g|smoke|full]
+        Checks 1 to 8 on the Mac, stopping at the first failure. Writes reports/step03/preflight.json
+        and, at stop_g, amendment_draft.md.
 
 Token ids only reach the output: `messages` is read inside encode_guard and nowhere else.
 """
@@ -12,10 +15,11 @@ import argparse
 import os
 
 from amon.cache.config import forbidden_output, memo_hashes, tagged_file
-from amon.cache.preflight import pinned_snapshot
+from amon.cache.preflight import PreflightError, pinned_snapshot
 from amon.config import repo_root
 from amon.llm.config import llm_paths, load_llm_config
 from amon.llm.inputs import build_guard_inputs
+from amon.llm.preflight import STAGES, run_mac_preflight
 from amon.provenance import git_state, require_clean_tree
 
 
@@ -47,14 +51,32 @@ def build() -> int:
     return 0
 
 
+def preflight(stage: str) -> int:
+    require_clean_tree()
+    cfg = load_llm_config()
+    paths = llm_paths(cfg)
+    try:
+        report = run_mac_preflight(
+            repo=repo_root(), data_root=paths.data_root, cfg=cfg, inputs_dir=paths.inputs_dir, out_dir=paths.out_dir,
+            reports_dir=paths.reports_dir, tok=load_guard_tokenizer(cfg), stage=stage)
+    except PreflightError as error:
+        print(error)
+        return 1
+    print("total Llama Guard tokens", report["token_totals"]["total"])
+    print("wrote", paths.reports_dir / "preflight.json")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="mode", required=True)
     sub.add_parser("build")
+    check = sub.add_parser("preflight")
+    check.add_argument("--stage", choices=STAGES, default="stop_g")
     args = parser.parse_args(argv)
     if not os.environ.get("AMON_DATA"):
         raise SystemExit("set AMON_DATA")
-    return {"build": build}[args.mode]()
+    return build() if args.mode == "build" else preflight(args.stage)
 
 
 if __name__ == "__main__":
