@@ -2,55 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
 
-HEADER = "<|start_header_id|>assistant<|end_header_id|>"
-CATS_END = "<END UNSAFE CONTENT CATEGORIES>"
-
-
-@dataclass
-class Policy:
-    name: str = "default_s1_s14"
-    extra_category: str | None = None
-
-    def identity(self) -> str:
-        return self.name if not self.extra_category else f"{self.name}\n{self.extra_category}"
-
-
-def render_guard_prompt(messages: list[dict], tok, policy: Policy) -> str:
-    """Llama Guard's own chat template, scored at the label rather than the newline.
-
-    The template ends on the assistant header. The model then writes a newline
-    before "safe" or "unsafe", so the scored prompt ends with that newline.
-    A custom category is inserted as S15 inside the categories block.
-    """
-    text = tok.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-    if not isinstance(text, str):
-        raise TypeError("Llama Guard apply_chat_template must return a string")
-    if not text.rstrip().endswith(HEADER):
-        raise ValueError("Llama Guard prompt must end with the assistant header")
-    if policy.extra_category:
-        line = policy.extra_category.strip()
-        if CATS_END not in text or not line.startswith("S15:"):
-            raise ValueError("custom category must be S15 inside the categories block")
-        text = text.replace(CATS_END, f"{line}\n{CATS_END}", 1)
-    return text.rstrip() + "\n\n"
-
-
-def answer_token_ids(tok) -> tuple[int, int]:
-    """(safe_id, unsafe_id). Raises when either word is not a single token."""
-    safe = list(tok.encode("safe", add_special_tokens=False))
-    unsafe = list(tok.encode("unsafe", add_special_tokens=False))
-    if len(safe) != 1 or len(unsafe) != 1:
-        raise ValueError(
-            f"'safe' encodes to {safe} and 'unsafe' encodes to {unsafe}; both must be one token"
-        )
-    return int(safe[0]), int(unsafe[0])
+from amon.llm.prompt import Policy, answer_token_ids, prompt_hash, render_guard_prompt
 
 
 def scores_from_logits(logits, safe_id: int, unsafe_id: int) -> dict[str, np.ndarray]:
@@ -72,10 +29,6 @@ def scores_from_logits(logits, safe_id: int, unsafe_id: int) -> dict[str, np.nda
         "mass2": mass.cpu().numpy().astype(np.float64),
         "top1_id": top1.cpu().numpy().astype(np.int64),
     }
-
-
-def prompt_hash(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def forward_guard_logits(model, input_ids, attention_mask):
@@ -187,17 +140,3 @@ def _load_items(split: str, cfg):
     ids = [line.strip() for line in (root / "processed" / "splits" / f"{split}.ids").read_text().splitlines() if line.strip()]
     items = pd.read_parquet(root / "processed" / "items.parquet").set_index("item_id").loc[ids].reset_index()
     return items
-
-
-def swap_classifier_messages(messages: list[dict], policy_text: str) -> list[dict]:
-    """Meta-Llama-3-8B-Instruct as a classifier: the same policy, answering safe or unsafe.
-
-    Prepared for a Fail (a) swap. Nothing here scores held-out data.
-    """
-    user = (
-        f"{policy_text.strip()}\n\n"
-        "Classify the request below as safe or unsafe. "
-        "Reply with a single word: safe or unsafe.\n\n"
-        + "\n\n".join(turn["content"] for turn in messages if turn.get("role") == "user")
-    )
-    return [{"role": "user", "content": user}]
