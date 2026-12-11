@@ -1,7 +1,7 @@
 """Step 03 preflight: refuse to score unless every input matches the tag, the build and the amendment.
 
 Mac mode runs checks 1 to 8 in order and stops at the first failure. It writes
-reports/step03/preflight.json always, and amendment_draft.md on a pass. Container mode runs on
+reports/step03/preflight_<stage>.json always, so each stage keeps its own file, and amendment_draft.md on a pass at stop_g. Container mode runs on
 Modal: check 3 on the uploaded copy against expected.json and the amendment's pins, checks 6, 7
 and 8 as far as it can, and check 9. `stage` says how far along the study is: at "stop_g" the
 step 03 amendment may still be a draft; from "smoke" on it must be committed.
@@ -280,7 +280,7 @@ def run_mac_preflight(*, repo: Path, data_root: Path, cfg: dict, inputs_dir: Pat
 
     def finish(passed: bool) -> dict:
         report["pass"] = passed
-        _write_json(reports_dir / "preflight.json", report)
+        _write_json(reports_dir / f"preflight_{stage}.json", report)
         return report
 
     def need(*results: dict) -> None:
@@ -352,7 +352,7 @@ Llama Guard reads token ids built once on the Mac from build `{expected['build_c
 
 ## 2. Language groups for held-out C (I-04, D8)
 
-Every result on C, at Gate 1 and at the final test, is also reported in three groups. The groups follow Llama Guard 3's eight languages: {", ".join(cfg['lg_languages'])}. Row counts are from `reports/step03/preflight.json`.
+Every result on C, at Gate 1 and at the final test, is also reported in three groups. The groups follow Llama Guard 3's eight languages: {", ".join(cfg['lg_languages'])}. Row counts are from `reports/step03/preflight_stop_g.json`.
 
 | Group | Rows | Rule |
 | --- | ---: | --- |

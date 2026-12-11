@@ -3,7 +3,7 @@
     python scripts/03a_guard_inputs.py build
         Writes $AMON_DATA/guard_inputs/<model>/<build>/ from a clean tree. Never overwrites.
     python scripts/03a_guard_inputs.py preflight [--stage stop_g|smoke|full]
-        Checks 1 to 8 on the Mac, stopping at the first failure. Writes reports/step03/preflight.json
+        Checks 1 to 8 on the Mac, stopping at the first failure. Writes reports/step03/preflight_<stage>.json
         and, at stop_g, amendment_draft.md.
 
 Token ids only reach the output: `messages` is read inside encode_guard and nowhere else.
@@ -63,7 +63,7 @@ def preflight(stage: str) -> int:
         print(error)
         return 1
     print("total Llama Guard tokens", report["token_totals"]["total"])
-    print("wrote", paths.reports_dir / "preflight.json")
+    print("wrote", paths.reports_dir / f"preflight_{stage}.json")
     return 0
 
 

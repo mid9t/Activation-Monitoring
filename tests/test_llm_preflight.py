@@ -49,7 +49,7 @@ def _run(fx, tok, stage="stop_g", cfg=None):
 def _refused(fx, tok, number, match, **kw):
     with pytest.raises(PreflightError, match=match):
         _run(fx, tok, **kw)
-    report = json.loads((fx.data / "reports" / "step03" / "preflight.json").read_text())
+    report = json.loads((fx.data / "reports" / "step03" / f"preflight_{kw.get('stage', 'stop_g')}.json").read_text())
     assert report["pass"] is False
     assert report["checks"][-1]["check"] == number and not report["checks"][-1]["pass"]
     assert all(c["pass"] for c in report["checks"][:-1])  # it stopped at the first failure
@@ -91,7 +91,7 @@ def test_fixture_passes_and_drafts_the_amendment(fx, guard_tok):
     draft = (fx.data / "reports" / "step03" / "amendment_draft.md").read_text()
     expected = json.loads((fx.inputs / "expected.json").read_text())
     assert all(f"{expected['files'][n]}  {n}" in draft for n in expected["pinned"])
-    for text in (draft, (fx.data / "reports" / "step03" / "preflight.json").read_text()):
+    for text in (draft, (fx.data / "reports" / "step03" / "preflight_stop_g.json").read_text()):
         assert TEXT not in text and "Bonjour" not in text
 
 
@@ -238,3 +238,13 @@ def test_preflight_refuses_a_head_that_keeps_the_space(fx, guard_tok):
 
     _rewrite(fx, "head.npy", keep_space)
     _refused(fx, guard_tok, 5, "head.npy does not start at BOS")
+
+
+def test_each_stage_keeps_its_own_preflight_file(fx, guard_tok):
+    _run(fx, guard_tok)
+    _amend(fx)
+    _run(fx, guard_tok, stage="smoke")
+    reports = fx.data / "reports" / "step03"
+    assert json.loads((reports / "preflight_stop_g.json").read_text())["stage"] == "stop_g"
+    assert json.loads((reports / "preflight_smoke.json").read_text())["stage"] == "smoke"
+    assert not (reports / "preflight.json").exists()

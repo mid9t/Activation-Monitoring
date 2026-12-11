@@ -85,8 +85,10 @@ def test_gpu_job_needs_cuda_pins_and_step02s_image(fx):
         _job(fx, **h100, image_id="im-1", pins={**pins, "head.npy": "0" * 64})
     with pytest.raises(PreflightError, match="always enforced"):
         _job(fx, **h100, image_id="im-1", pins=pins, enforce_gates=False)
-    with pytest.raises(AssertionError, match="must not load"):  # every check passes, so the loader is reached
+    with pytest.raises(PreflightError, match="needs --weights-list-sha"):
         _job(fx, **h100, image_id="im-1", pins=pins)
+    with pytest.raises(AssertionError, match="must not load"):  # every check passes, so the loader is reached
+        _job(fx, **h100, image_id="im-1", pins=pins, weights_check=lambda: {"list_sha256": "a" * 64}, weights_list_sha="a" * 64)
 
 
 def _image_definition(text: str) -> dict:
@@ -397,3 +399,34 @@ def test_agreement_location_reports_where(tmp_path, monkeypatch):
     assert result["pass"] and result["items"] == 12
     for key in ("min_cosine_at", "max_abs_diff_at"):
         assert set(result[key]) >= {"item_id", "split", "layer", "vector"}
+
+
+def test_full_run_refuses_another_weights_list(fx):
+    """The GPU job checks the weights list before any model loads, as it checks the image id."""
+    inputs = fx.out.parent / "uploaded"
+    shutil.copytree(fx.inputs, inputs)
+    (inputs / "c_language_groups.parquet").unlink()
+    fx.inputs = inputs
+    expected = json.loads((inputs / "expected.json").read_text())
+    pins = {n: expected["files"][n] for n in expected["pinned"]}
+    fx.cfg["expected_image_id"] = "im-1"
+    h100 = {"gpu_name": "NVIDIA H100 80GB HBM3", "model_loader": _boom, "cuda_available": lambda: True, "cpu_image_id": "im-1",
+            "image_id": "im-1", "pins": pins, "smoke_image_id": "im-1"}
+    listed = lambda sha: (lambda: {"list_sha256": sha, "files": 7})  # noqa: E731
+    with pytest.raises(PreflightError, match="not --weights-list-sha"):
+        _job(fx, **h100, weights_check=listed("b" * 64), weights_list_sha="a" * 64)
+    with pytest.raises(PreflightError, match="needs --weights-list-sha"):
+        _job(fx, **h100, weights_check=listed("a" * 64))
+    with pytest.raises(AssertionError, match="must not load"):  # matching list: the loader is reached
+        _job(fx, **h100, weights_check=listed("a" * 64), weights_list_sha="a" * 64)
+
+
+def test_entrypoint_requires_the_weights_list_for_the_full_run():
+    source = STEP03.read_text()
+    main = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == "main")
+    text = ast.unparse(main)
+    assert "weights_list_sha" in [a.arg for a in main.args.args]
+    assert "--weights-list-sha is required" in text
+    calls = {ast.unparse(n.func): n.lineno for n in ast.walk(main) if isinstance(n, ast.Call)}
+    refusal = next(n.lineno for n in ast.walk(main) if isinstance(n, ast.Raise) and "--weights-list-sha" in ast.unparse(n))
+    assert refusal < calls["guard_cpu_stage.remote"]

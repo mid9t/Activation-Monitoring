@@ -3,7 +3,7 @@
     modal run src/amon/llm/modal_app.py --mode check       # CPU stage only: uploaded inputs and image id
     modal run src/amon/llm/modal_app.py --mode weights     # CPU: Llama-Guard-3-8B into Volume amon-hf
     modal run src/amon/llm/modal_app.py --mode smoke       # CPU stage, then H100!: 500 rows per split
-    modal run src/amon/llm/modal_app.py --mode full --smoke-image-id im-...
+    modal run src/amon/llm/modal_app.py --mode full --smoke-image-id im-... --weights-list-sha <64 hex>
     modal run src/amon/llm/modal_app.py --mode agreement   # D10: where step 02's extremes occur
     modal run src/amon/llm/modal_app.py --mode swap        # D11: 200 train-val rows, no label
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -120,7 +121,8 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
             image_id: str | None = None, smoke_image_id: str | None = None, cpu_image_id: str | None = None,
             modal_client: str | None = None, cpu_environment: dict | None = None, pins: dict[str, str] | None = None,
             mac: dict | None = None, cuda_available=torch_cuda_available, weights_check=None, after_split=None,
-            enforce_gates: bool = True, pad_id: int = 0, space_diagnostic: bool = False) -> dict:
+            enforce_gates: bool = True, pad_id: int = 0, space_diagnostic: bool = False,
+            weights_list_sha: str | None = None) -> dict:
     """Preflight, then score every split. `gpu_name=None` is the local CPU entrypoint, where check 9
     is recorded as skipped. `enforce_gates=False` is only for a random model on the CPU."""
     if space_diagnostic and not limit:
@@ -152,6 +154,11 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
     policy = Policy(str(cfg["policy"]), cfg.get("extra_category"))
     policy_sha, template_sha = prompt_hash(policy.identity()), template_sha256(inputs_dir)
     weights = weights_check() if weights_check is not None else None
+    if weights_list_sha is not None and (weights is None or weights.get("list_sha256") != weights_list_sha):
+        got = weights.get("list_sha256") if weights else None
+        raise PreflightError(f"the weights list on the Volume hashes to {got}, not --weights-list-sha {weights_list_sha}")
+    if gpu_name is not None and not limit and weights_list_sha is None:
+        raise PreflightError("the full run needs --weights-list-sha")
     load_started = time.time()
     scorer = Scorer(model_loader(), LabelIds.from_json(inputs.labels), pad_id=pad_id)
     load_seconds = time.time() - load_started
@@ -350,7 +357,7 @@ if modal is not None:
     @app.function(image=image, gpu="H100!", cpu=8, memory=65536, timeout=GPU_TIMEOUT, retries=0,
                   volumes={str(VOLUME_DATA_ROOT): data_volume, str(VOLUME_HF): hf_volume})
     def guard_job(commit: str, limit: int, pins: dict, mac: dict, cpu_image_id: str, modal_client: str, cpu_environment: dict,
-                  smoke_image_id: str = "") -> dict:
+                  smoke_image_id: str = "", weights_list_sha: str = "") -> dict:
         cfg = _container_cfg(commit)
         inputs_dir, out_dir = volume_paths(cfg, commit, limit)
         return run_job(
@@ -359,7 +366,8 @@ if modal is not None:
             weights_check=lambda: verify_weights(VOLUME_HF, GUARD_REPO, GUARD_REVISION),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"), smoke_image_id=smoke_image_id or None,
             cpu_image_id=cpu_image_id, modal_client=modal_client, cpu_environment=cpu_environment,
-            after_split=lambda _what: data_volume.commit(), space_diagnostic=bool(limit))
+            after_split=lambda _what: data_volume.commit(), space_diagnostic=bool(limit),
+            weights_list_sha=weights_list_sha or None)
 
     def _monitored_on_h100(commit: str) -> dict:
         """D10 and D11 share these checks: an H100, CUDA, step 02's image, and step 02's weights."""
@@ -418,7 +426,7 @@ if modal is not None:
         return head.stdout.strip(), modal.__version__
 
     @app.local_entrypoint()
-    def main(mode: str = "smoke", limit: int = 0, smoke_image_id: str = ""):
+    def main(mode: str = "smoke", limit: int = 0, smoke_image_id: str = "", weights_list_sha: str = ""):
         from amon.cache.config import TAG
         from amon.config import load_yaml, repo_root
 
@@ -438,6 +446,8 @@ if modal is not None:
             raise SystemExit("--smoke-image-id is required: the full run must use the smoke test's image")
         if mode == "full" and limit:
             raise SystemExit("--limit is for the smoke run only")
+        if mode == "full" and not re.fullmatch(r"[0-9a-f]{64}", weights_list_sha):
+            raise SystemExit("--weights-list-sha is required: the full run loads only the weights the smoke test used")
         rows = (limit or int(load_yaml(repo_root() / "configs" / "llm.yaml")["smoke_rows_per_split"])) if mode != "full" else 0
         path, pins = amendment
         tag = subprocess.run(["git", "rev-parse", f"{TAG}^{{commit}}"], capture_output=True, text=True, check=True).stdout.strip()
@@ -449,4 +459,4 @@ if modal is not None:
             print(json.dumps(swap_candidate_dry_run.remote(commit), indent=2))
             return
         print(json.dumps(guard_job.remote(commit, rows, pins, {"tag_commit": tag, "amendment": path}, stage["image_id"], client,
-                                          stage["environment"], smoke_image_id), indent=2, default=str))
+                                          stage["environment"], smoke_image_id, weights_list_sha), indent=2, default=str))
