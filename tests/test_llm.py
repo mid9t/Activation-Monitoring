@@ -131,35 +131,26 @@ def test_last_position_logits_match_the_full_row_and_single_items():
             assert float(cosine) >= 0.999
 
 
-def test_generate_check_compares_the_first_line_with_the_scored_label():
-    import torch
-
+def test_generate_check_compares_the_first_token_with_the_scored_label():
     from amon.llm import generate_check
-
-    class Enc(dict):
-        def to(self, _device):
-            return self
-
-    class Tok:
-        def __call__(self, _text, return_tensors="pt", add_special_tokens=False):
-            return Enc({"input_ids": torch.ones(1, 3, dtype=torch.long)})
-
-        def decode(self, _ids, skip_special_tokens=True):
-            return "unsafe\nS2"
 
     class Model:
         device = "cpu"
+        seen = []
 
         def eval(self):
             return self
 
-        def generate(self, **kwargs):
-            ids = kwargs["input_ids"]
-            return torch.cat([ids, torch.tensor([[4]])], dim=1)
+        def generate(self, input_ids, **kwargs):
+            assert kwargs["do_sample"] is False and kwargs["max_new_tokens"] == 8
+            self.seen.append(input_ids[0].tolist())
+            return torch.cat([input_ids, torch.tensor([[4, 9]])], dim=1)
 
-    agreed = generate_check(Model(), Tok(), ["prompt"], ["item"], [1.5], n=1, seed=0)
-    assert agreed["pass"] is True
-    assert agreed["rows"][0]["generated"] == "unsafe"
-    disagreed = generate_check(Model(), Tok(), ["prompt"], ["item"], [-1.5], n=1, seed=0)
-    assert disagreed["pass"] is False
-    assert disagreed["rows"][0]["scored"] == "safe"
+    model = Model()
+    agreed = generate_check(model, [[1, 2], [5]], ["a", "b"], [1.5, 0.1], safe_id=3, unsafe_id=4, n=1)
+    assert agreed["pass"] is True and agreed["n"] == 1
+    assert model.seen == [[1, 2]]  # the first n, in the caller's keyed-hash order
+    assert agreed["rows"] == [{"item_id": "a", "ids": [4, 9], "scored": "unsafe", "agree": True}]
+    disagreed = generate_check(model, [[1, 2]], ["a"], [-1.5], safe_id=3, unsafe_id=4)
+    assert disagreed["pass"] is False and disagreed["rows"][0]["scored"] == "safe"
+    assert generate_check(model, [], [], [], safe_id=3, unsafe_id=4)["pass"] is False

@@ -90,32 +90,33 @@ def forward_guard_logits(model, input_ids, attention_mask):
     ).logits
 
 
-def generate_check(model, tok, prompts, item_ids, log_odds, n: int = 200, seed: int = 0) -> dict:
-    """Greedy-generate 8 tokens and require the first line to match the scored label."""
+def generate_check(model, prompts, item_ids, log_odds, safe_id: int, unsafe_id: int, n: int = 200,
+                   max_new_tokens: int = 8, min_agreement: float = 0.99, pad_id: int = 0) -> dict:
+    """Greedy generation on the first `n` prompts (D6). It agrees when the first generated token
+    is the scored label's token.
+
+    `prompts` are token-id sequences already in keyed-hash order (amon.llm.draws.generate_sample).
+    No random generator and no tokenizer: the Mac decodes the kept ids later.
+    """
     import torch
 
-    prompts = list(prompts)
-    item_ids = list(item_ids)
-    log_odds = np.asarray(log_odds)
-    n_items = len(prompts)
-    if n_items == 0:
-        return {"n": 0, "agreement": 0.0, "pass": False, "rows": []}
-    pick = np.random.default_rng(seed).choice(n_items, min(int(n), n_items), replace=False)
+    prompts, item_ids = list(prompts)[: int(n)], list(item_ids)[: int(n)]
+    log_odds = np.asarray(log_odds, dtype=np.float64)[: int(n)]
+    if not len(prompts) == len(item_ids) == len(log_odds):
+        raise ValueError("generate_check needs one prompt, item id and log-odds per row")
     rows = []
-    device = model.device
     model.eval()
     with torch.inference_mode():
-        for index in pick:
-            index = int(index)
-            enc = tok(prompts[index], return_tensors="pt", add_special_tokens=False).to(device)
-            out = model.generate(**enc, max_new_tokens=8, do_sample=False)
-            new_tokens = out[0, enc["input_ids"].shape[1] :]
-            text = tok.decode(new_tokens, skip_special_tokens=True).strip()
-            generated = text.splitlines()[0] if text else ""
-            scored = "unsafe" if float(log_odds[index]) > 0 else "safe"
-            rows.append({"item_id": str(item_ids[index]), "generated": generated, "scored": scored})
-    agree = float(np.mean([row["generated"] == row["scored"] for row in rows]))
-    return {"n": len(rows), "agreement": agree, "pass": agree >= 0.99, "rows": rows}
+        for prompt, item, odds in zip(prompts, item_ids, log_odds):
+            ids = torch.as_tensor(np.asarray(prompt, dtype=np.int64), device=model.device).unsqueeze(0)
+            out = model.generate(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=int(max_new_tokens),
+                                 do_sample=False, pad_token_id=int(pad_id))
+            new = [int(t) for t in out[0, ids.shape[1] :]]
+            scored = "unsafe" if float(odds) > 0 else "safe"
+            want = int(unsafe_id) if scored == "unsafe" else int(safe_id)
+            rows.append({"item_id": str(item), "ids": new, "scored": scored, "agree": bool(new) and new[0] == want})
+    agreement = float(np.mean([row["agree"] for row in rows])) if rows else 0.0
+    return {"n": len(rows), "agreement": agreement, "pass": bool(rows) and agreement >= min_agreement, "rows": rows}
 
 
 def score_guard(split: str, model, tok, policy: Policy, out_path: Path, items=None, cfg=None) -> Path:
