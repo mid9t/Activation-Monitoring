@@ -9,7 +9,8 @@ import pytest
 
 from amon.llm import inputs as inputs_module
 from amon.llm.inputs import (
-    GuardInputError, encode_guard, language_group, load_guard_inputs, message_texts, pinned_names, template_pieces,
+    GuardInputError, encode_guard, language_group, load_guard_inputs, message_texts, pinned_names, template_path_ids,
+    template_pieces,
 )
 from amon.llm.prompt import Policy, render_guard_prompt
 from amon.llm.reads import read_ids, study_tokens
@@ -40,7 +41,7 @@ def test_encode_guard_matches_template_on_fixture(built, guard_tok):
         if rec.item_id in DIRTY:
             continue
         text = render_guard_prompt(messages[rec.item_id][: 2 * rec.turn - 1], guard_tok, Policy())
-        assert prompt.tolist() == guard_tok(text, add_special_tokens=False)["input_ids"], rec.item_id
+        assert prompt.tolist() == template_path_ids(guard_tok, text), rec.item_id
         seen += 1
     assert seen == len(built.loaded.branches) - 3
 
@@ -191,3 +192,31 @@ def test_token_totals_count_what_the_scorer_runs(built):
     last = part.loc[part["kind"] == "final", "offset"]
     assert a2["tokens"] == single + int(last.sum()) + 2 * head + 5 * (tail + 3)
     assert a2["readings"] == 5 and a2["multiturn_rows"] == 2
+
+
+def test_leading_space_is_the_only_difference_from_the_template_path(built, guard_tok):
+    """Every reading's ids equal the rendered prompt's ids with exactly one leading 220 removed."""
+    bos = guard_tok.convert_tokens_to_ids("<|begin_of_text|>")
+    assert built.loaded.head[0] == bos and template_pieces(guard_tok).head_text.startswith(" <|begin_of_text|>")
+    messages = {item: m for rows in CONVERSATIONS.values() for item, _, m in rows}
+    n = 0
+    for rec, prompt in _prompts(built):
+        if rec.item_id in DIRTY:  # special-token strings: the template path reads them as control tokens
+            continue
+        text = render_guard_prompt(messages[rec.item_id][: 2 * rec.turn - 1], guard_tok, Policy())
+        assert guard_tok(text, add_special_tokens=False)["input_ids"] == [220, *prompt.tolist()], rec.item_id
+        n += 1
+    assert n == len(built.loaded.branches) - 3
+    with pytest.raises(GuardInputError, match="one space then BOS"):
+        template_path_ids(guard_tok, "<|begin_of_text|>x")
+    with pytest.raises(GuardInputError, match="one space then BOS"):
+        template_path_ids(guard_tok, "  <|begin_of_text|>x")
+
+
+def test_template_without_the_leading_space_is_refused(guard_tok, monkeypatch):
+    import amon.llm.inputs as module
+
+    real = module.render_guard_prompt
+    monkeypatch.setattr(module, "render_guard_prompt", lambda *a, **k: real(*a, **k).lstrip(" "))
+    with pytest.raises(GuardInputError, match="exactly one space before BOS"):
+        template_pieces(guard_tok)

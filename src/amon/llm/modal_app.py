@@ -32,7 +32,7 @@ from amon.cache.modal_app import (
     cuda_gpu_name, download_snapshot, environment_versions, machine_info, require_h100, torch_cuda_available, verify_weights,
 )
 from amon.cache.preflight import PreflightError
-from amon.llm.checks import agreement_check, determinism_check, prefix_check
+from amon.llm.checks import agreement_check, determinism_check, prefix_check, space_kept_diagnostic
 from amon.llm.config import generate_salt, load_llm_config
 from amon.llm.draws import generate_sample, smoke_rows
 from amon.llm.inputs import load_guard_inputs, template_sha256
@@ -119,7 +119,7 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
             image_id: str | None = None, smoke_image_id: str | None = None, cpu_image_id: str | None = None,
             modal_client: str | None = None, cpu_environment: dict | None = None, pins: dict[str, str] | None = None,
             mac: dict | None = None, cuda_available=torch_cuda_available, weights_check=None, after_split=None,
-            enforce_gates: bool = True, pad_id: int = 0) -> dict:
+            enforce_gates: bool = True, pad_id: int = 0, space_diagnostic: bool = False) -> dict:
     """Preflight, then score every split. `gpu_name=None` is the local CPU entrypoint, where check 9
     is recorded as skipped. `enforce_gates=False` is only for a random model on the CPU."""
     started, started_at = time.time(), _now()
@@ -188,6 +188,15 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
         commit(split)
         if enforce_gates and not manifest["gates"]["pass"]:
             raise GateError(f"{split} failed a format gate: {json.dumps(manifest['gates'])}")
+    diagnostic = None
+    if space_diagnostic:
+        if not limit:
+            raise ValueError("the space-kept diagnostic runs in the smoke session only")
+        first = order[0]
+        diagnostic = space_kept_diagnostic(scorer, inputs, out_dir, table.loc[table["split"] == first],
+                                           splits[first]["draws"]["generate_ids"])
+        write_json(out_dir / "diagnostics" / "space_kept_trainval.json", diagnostic)
+        commit("diagnostic")
     sample = list(dict.fromkeys([*draws["sample"], *draws["longest"]]))
     model_checks = {"agreement": agreement_check(scorer, inputs, out_dir, table, sample, cfg),
                     "prefixes": prefix_check(scorer, inputs, out_dir, table, draws["multiturn"], cfg)}
@@ -213,7 +222,8 @@ def run_job(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, mode
         "draws": {"seed": seed, "salts": cfg["salts"], "smoke_rows_per_split": limit or None,
                   "smoke_ids_sha256": sha256_file(out_dir / "smoke_ids.txt") if limit else None, "verify_sample": draws["sample"],
                   "verify_multiturn": draws["multiturn"], "verify_longest": draws["longest"]},
-        "determinism": determinism, "model_checks": model_checks, "gates_enforced": enforce_gates, "splits": splits,
+        "determinism": determinism, "model_checks": model_checks,
+        "space_kept_diagnostic": {k: diagnostic[k] for k in ("n", "max_abs_diff", "median_abs_diff", "n_sign_flips")} if diagnostic else None, "gates_enforced": enforce_gates, "splits": splits,
         "rows": int(sum(m["rows"] for m in splits.values())), "readings": int(sum(m["readings"] for m in splits.values())),
         "tokens": int(tokens), "score_seconds": score_seconds, "tokens_per_second": rate,
         "projection": {"full_run_tokens": full, "scoring_hours": full / rate / 3600 if rate else None,
@@ -259,8 +269,9 @@ def agreement_location(*, inputs_dir: Path, cache_dir: Path, cfg: dict, model_lo
 def swap_dry_run(*, inputs_dir: Path, cfg: dict, model_loader) -> dict:
     """D11: the swap candidate (Meta-Llama-3-8B-Instruct) as a prompted classifier on 200 train-val rows.
 
-    It reads Llama Guard's own prompts: the same policy text, asking for safe or unsafe, and
-    the two tokenizers give the same ids for every piece of it, so nothing more is uploaded.
+    It reads Llama Guard's own prompt ids, head starting at BOS with the template's leading space
+    dropped (accepted at STOP G): the prompt the swap would use after a Fail (a). The two
+    tokenizers give the same ids for every piece of it, so nothing more is uploaded.
     Reports the format only (two-token mass, generation). No label is read, and no held-out row."""
     expected = json.loads((Path(inputs_dir) / "expected.json").read_text())
     inputs = load_guard_inputs(inputs_dir, expected["ids_sha256_memo"])
@@ -275,7 +286,16 @@ def swap_dry_run(*, inputs_dir: Path, cfg: dict, model_loader) -> dict:
     odds = [float(r["lp_unsafe"] - r["lp_safe"]) for r in records]
     generated = generate_check(scorer.model, prompts, sample, odds, scorer.labels.safe, scorer.labels.unsafe, n=len(sample),
                                max_new_tokens=int(cfg["max_new_tokens"]), min_agreement=float(cfg["min_generate_agreement"]))
+    from collections import Counter
+
+    first = Counter(int(row["ids"][0]) if row["ids"] else -1 for row in generated["rows"])
+    top1 = Counter(int(r["top1_id"]) for r in records)
     return {"split": split, "n": len(sample), "salt": generate_salt(cfg, split), "item_ids": sample,
+            "prompt": "Llama Guard's own prompt ids (pinned guard inputs), head at BOS, leading space dropped; "
+                      "the prompt the swap would use after a Fail (a)",
+            "first_token_counts": {str(k): v for k, v in first.most_common()},
+            "label_top1_counts": {str(k): v for k, v in top1.most_common()},
+            "generated_ids": {row["item_id"]: row["ids"] for row in generated["rows"]},
             "mass": mass_gate([float(r["mass2"]) for r in records], float(cfg["min_two_token_mass"]), float(cfg["min_mass_share"])),
             "generate": {k: generated[k] for k in ("n", "agreement", "pass")}, "above_zero": int(sum(o > 0 for o in odds))}
 
@@ -336,7 +356,7 @@ if modal is not None:
             weights_check=lambda: verify_weights(VOLUME_HF, GUARD_REPO, GUARD_REVISION),
             gpu_name=cuda_gpu_name(), limit=limit, image_id=os.environ.get("MODAL_IMAGE_ID"), smoke_image_id=smoke_image_id or None,
             cpu_image_id=cpu_image_id, modal_client=modal_client, cpu_environment=cpu_environment,
-            after_split=lambda _what: data_volume.commit())
+            after_split=lambda _what: data_volume.commit(), space_diagnostic=bool(limit))
 
     def _monitored_on_h100(commit: str) -> dict:
         """D10 and D11 share these checks: an H100, CUDA, step 02's image, and step 02's weights."""

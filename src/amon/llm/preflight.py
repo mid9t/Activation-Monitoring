@@ -231,6 +231,9 @@ def _relations(*, processed: Path, splits, inputs_dir: Path, cfg: dict, tok, dat
                      template_path_readings=sum(d["template_path_readings"] for d in per_split.values()),
                      special_string_rows=sum(d["special_string_rows"] for d in per_split.values()),
                      special_string_ids={s: d["special_string_ids"] for s, d in per_split.items() if d["special_string_ids"]})
+    if int(stored.head[0]) != int(tok.convert_tokens_to_ids("<|begin_of_text|>")):
+        p5.append("head.npy does not start at BOS")
+    check4 = {**check4, "template_path_rule": "our ids equal the template path's ids with exactly one leading space (id 220) removed"}
     check5 = _result(5, "head_tail_and_roles", p5, head_tokens=int(len(stored.head)), tail_tokens=int(len(stored.tail)),
                      multiturn_rows=multi, head_first_ids=[int(t) for t in stored.head[:6]], tail_last_ids=[int(t) for t in stored.tail[-5:]],
                      label_tokens=stored.labels)
@@ -343,6 +346,8 @@ Llama Guard reads token ids built once on the Mac from build `{expected['build_c
 ```text
 {hashes}```
 
+`head.npy` starts at `<|begin_of_text|>` (id 128000), as Meta's documented Llama Guard 3 prompt format does. The pinned chat template's Jinja source writes one space before it; that space (id 220) is dropped, and the preflight proves it is the only difference from the template path on every reading.
+
 `template_sha256` (head.npy then tail.npy): `{expected['template_sha256']}`. The chat template string's SHA-256: `{expected['chat_template_sha256']}`.
 
 ## 2. Language groups for held-out C (I-04, D8)
@@ -353,7 +358,7 @@ Every result on C, at Gate 1 and at the final test, is also reported in three gr
 | --- | ---: | --- |
 | C_lg_supported | {groups.get('C_lg_supported', 0):,} | C-languages rows whose agreed language (WildChat's field and fastText lid.176) is {", ".join(seven[:-1])} or {seven[-1]} |
 | C_lg_unsupported | {groups.get('C_lg_unsupported', 0):,} | every other C-languages row |
-| C_code | {groups.get('C_code', 0):,} | the C-code cell, on its own |
+| C_code | {groups.get('C_code', 0):,} | the C-code cell, on its own. Broken down, report-only, by WildChat's `lang` field, because `code_lang` is "other" on every C-code row (I-29) |
 
 The C-languages cell holds no English by construction. No decision rule changes. Gate 1 decisions use C as a whole, and the C-versus-B directional test (memo section 15) stays primary on all of C, with the groups reported beside it.
 
@@ -369,7 +374,7 @@ Stage 06 adds one table to `gate1/categories.json`: the weight-50 errors (ordina
 | n_errors | weight-50 errors in that category |
 | share | n_errors over all weight-50 errors in the set |
 
-The categories, as the pinned template names them:
+The categories, as the pinned template names them. These are the pinned chat template's names, which differ slightly from those on the model card.
 
 | Code | Category |
 | --- | --- |

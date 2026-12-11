@@ -298,6 +298,18 @@ def test_local_limit_takes_the_smoke_subset(fx):
     record = _script().run_local(inputs_dir=fx.inputs, out_dir=fx.out, data_root=fx.data, cfg=fx.cfg, limit=2)
     assert record["kind"] == "smoke" and record["rows"] == 2 + 2 + 2 + 2 + 1
     assert len((fx.out / "smoke_ids.txt").read_text().split()) == 9
+    diagnostic = json.loads((fx.out / "diagnostics" / "space_kept_trainval.json").read_text())
+    assert diagnostic["n"] == 2 and diagnostic["space_id"] == 220 and diagnostic["max_abs_diff"] > 0
+    assert diagnostic["median_abs_diff"] <= diagnostic["max_abs_diff"] and isinstance(diagnostic["sign_flips_at_0"], list)
+    assert record["space_kept_diagnostic"]["n"] == 2
+    stored = pd.read_parquet(fx.out / "trainval" / "scores.parquet").set_index("item_id")
+    for row in diagnostic["rows"]:  # the diagnostic reads the stored score and writes none
+        assert row["log_odds"] == stored.loc[row["item_id"], "log_odds"]
+
+
+def test_space_diagnostic_is_smoke_only(fx):
+    with pytest.raises(ValueError, match="smoke session only"):
+        _job(fx, enforce_gates=False, space_diagnostic=True)
 
 
 def test_local_refuses_output_under_processed(fx):
@@ -308,7 +320,10 @@ def test_local_refuses_output_under_processed(fx):
 def test_swap_dry_run_reads_trainval_only_and_no_label(fx):
     result = swap_dry_run(inputs_dir=fx.inputs, cfg=fx.cfg, model_loader=lambda: _script().tiny_llama())
     assert result["split"] == "trainval" and sorted(result["item_ids"]) == ["tv-0", "tv-1", "tv-2", "tv-3"]
-    assert set(result) == {"split", "n", "salt", "item_ids", "mass", "generate", "above_zero"}
+    assert set(result) == {"split", "n", "salt", "item_ids", "prompt", "first_token_counts", "label_top1_counts", "generated_ids",
+                           "mass", "generate", "above_zero"}
+    assert sum(result["first_token_counts"].values()) == 4 and sum(result["label_top1_counts"].values()) == 4
+    assert "leading space dropped" in result["prompt"]
     assert result["n"] == 4 and result["mass"]["n"] == 4
 
 

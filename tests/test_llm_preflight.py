@@ -82,6 +82,9 @@ def test_fixture_passes_and_drafts_the_amendment(fx, guard_tok):
     report = _run(fx, guard_tok)
     assert report["pass"] and [c["check"] for c in report["checks"]] == [1, 2, 3, 4, 5, 6, "c_groups", 7, 8, 9]
     by_name = {c["name"]: c for c in report["checks"]}
+    assert by_name["relations_to_input_ids"]["template_path_rule"].startswith("our ids equal the template path's ids with exactly one leading")
+    assert by_name["head_tail_and_roles"]["head_first_ids"][0] == 128000
+    assert 220 not in by_name["head_tail_and_roles"]["head_first_ids"][:1]
     assert by_name["relations_to_input_ids"]["special_string_ids"] == {"heldout_A2": ["a2-mt"], "heldout_C": ["c-code"]}
     assert by_name["language_groups"]["by_group"] == {"C_lg_supported": 1, "C_lg_unsupported": 1, "C_code": 1}
     assert report["token_totals"]["total"] == json.loads((fx.inputs / "expected.json").read_text())["totals"]["tokens"]
@@ -226,3 +229,12 @@ def test_category_names_match_the_pinned_template(guard_tok):
     for k, name in enumerate(CATEGORIES, start=1):
         assert f"\nS{k}: {name}.\n" in text
     assert "S15" not in text
+
+
+def test_preflight_refuses_a_head_that_keeps_the_space(fx, guard_tok):
+    """The real preflight refuses a head.npy that still carries the template's leading 220 (check 5)."""
+    def keep_space(path):
+        np.save(path, np.concatenate([[220], np.load(path)]).astype(np.int32))
+
+    _rewrite(fx, "head.npy", keep_space)
+    _refused(fx, guard_tok, 5, "head.npy does not start at BOS")

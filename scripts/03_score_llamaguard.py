@@ -69,7 +69,7 @@ def run_local(*, inputs_dir: Path, out_dir: Path, data_root: Path, cfg: dict, li
     if hit:
         raise SystemExit(f"--out resolves under {hit}")
     return run_job(inputs_dir=inputs_dir, out_dir=out_dir, data_root=data_root, cfg=cfg, model_loader=tiny_llama,
-                   gpu_name=None, limit=limit, enforce_gates=False)
+                   gpu_name=None, limit=limit, enforce_gates=False, space_diagnostic=bool(limit))
 
 
 def main(argv: list[str] | None = None) -> int:

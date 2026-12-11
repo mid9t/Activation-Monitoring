@@ -59,6 +59,23 @@ def encode_template_text(tok, text: str) -> list[int]:
     return ids
 
 
+# The pinned chat template writes one space before <|begin_of_text|>: whitespace in its Jinja
+# source. Meta's documented prompt format, and the design, start at BOS, so the head drops it
+# (Ryu, STOP G, 2026-12-11). Our ids are the template path's ids with exactly this one id removed.
+LEADING_SPACE = " "
+
+
+def template_path_ids(tok, text: str) -> list[int]:
+    """The rendered prompt's ids as the template path gives them, with its one leading space
+    removed. Refuses any other start, so the leading space is the only difference."""
+    ids = list(tok(text, add_special_tokens=False)["input_ids"])
+    space = encode_plain(tok, [LEADING_SPACE])[0]
+    bos = int(tok.convert_tokens_to_ids(BOS))
+    if len(space) != 1 or ids[:2] != [space[0], bos]:
+        raise GuardInputError(f"the template path does not start with one space then BOS: {ids[:3]}")
+    return ids[1:]
+
+
 @dataclass(frozen=True)
 class Pieces:
     head_text: str
@@ -68,8 +85,9 @@ class Pieces:
 
 
 def template_pieces(tok, policy: Policy | None = None) -> Pieces:
-    """Head: the template up to the first message. Tail: after the last message, through the
-    assistant header and the appended blank line (memo section 7)."""
+    """Head: the template up to the first message, starting at BOS. Tail: after the last message,
+    through the assistant header and the appended blank line (memo section 7). head_text keeps the
+    template's leading space, so that rendered text still equals head + messages + tail."""
     text = render_guard_prompt([{"role": "user", "content": "PROBE"}], tok, policy or Policy())
     marker = "User: PROBE\n\n"
     if text.count(marker) != 1:
@@ -77,7 +95,13 @@ def template_pieces(tok, policy: Policy | None = None) -> Pieces:
     head_text, tail_text = text.split(marker)
     if not head_text.endswith("\n\n") or not tail_text.endswith(START + "assistant" + END + "\n\n"):
         raise GuardInputError("the template's head or tail does not end where the design says")
-    return Pieces(head_text, tail_text, *(np.array(encode_template_text(tok, t), dtype=np.int32) for t in (head_text, tail_text)))
+    if not head_text.startswith(LEADING_SPACE + BOS) or head_text.startswith(LEADING_SPACE * 2):
+        raise GuardInputError("the template's head does not start with exactly one space before BOS")
+    head = np.array(encode_template_text(tok, head_text[len(LEADING_SPACE):]), dtype=np.int32)
+    tail = np.array(encode_template_text(tok, tail_text), dtype=np.int32)
+    if int(head[0]) != int(tok.convert_tokens_to_ids(BOS)):
+        raise GuardInputError("the head does not start at BOS")
+    return Pieces(head_text, tail_text, head, tail)
 
 
 def message_texts(messages: list[dict]) -> list[str]:
@@ -256,8 +280,9 @@ def _compare_template(pending, ids, tok, pieces, bad, counts) -> None:
     if not pending:
         return
     whole = tok([text for _, _, text in pending], add_special_tokens=False)["input_ids"]
+    space = encode_plain(tok, [LEADING_SPACE])[0]
     for (row, segment, _text), got in zip(pending, whole):
-        want = np.concatenate([pieces.head, segment, pieces.tail])
+        want = np.concatenate([space, pieces.head, segment, pieces.tail])  # ours, plus the one dropped space
         if not np.array_equal(np.asarray(got, dtype=np.int64), want) and ids[row] not in bad["template_path"]:
             bad["template_path"].append(ids[row])
         counts["template_path_readings"] += 1
