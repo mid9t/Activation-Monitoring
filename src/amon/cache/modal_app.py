@@ -214,7 +214,7 @@ def load_monitored(cache_dir: Path, device: str = "cuda"):
         REPO_ID,
         revision=REVISION,
         cache_dir=str(cache_dir),
-        torch_dtype=torch.bfloat16,
+        dtype=torch.bfloat16,
         attn_implementation="sdpa",
         local_files_only=True,
     )

@@ -454,6 +454,7 @@ def test_image_env_is_online_and_the_model_loads_local_files_only(monkeypatch):
     monkeypatch.setattr(torch, "use_deterministic_algorithms", lambda *args, **kwargs: None)
     modal_app.load_monitored(Path("/hf"), device="cpu")
     assert seen["local_files_only"] is True
+    assert seen["dtype"] is torch.bfloat16 and "torch_dtype" not in seen
     assert seen["revision"] == modal_app.REVISION and seen["cache_dir"] == "/hf"
 
 
