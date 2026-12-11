@@ -1,23 +1,44 @@
-"""One forward pass per item. Left padding, explicit positions, shard checkpoints."""
+"""Step 02 extractor: one forward pass per row from stored token ids.
+
+Right padding with positions 0 to n-1 (D5). Forward hooks on blocks L read
+`hidden_states[L]`, the output of block L before the final norm: on a model cut
+to its first blocks, the last `output_hidden_states` entry is the final norm's
+output instead. Reads happen inside the hook, before any later block runs.
+
+This module imports torch and numpy only: no tokenizer, no transformers, no
+scorer. `left_pad`, `pack_batches` and `load_rows` stay for steps 03, 04 and 10.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
-import shutil
 from pathlib import Path
 
 import numpy as np
 
-from amon.data.render import render_llama3, tokenize_rendered
+FLOAT16_MAX = 65504.0
+VECTORS = ("last", "mean")
+
+
+class OverflowStop(RuntimeError):
+    """A value read is non-finite or not under 65,504 in magnitude. The job stops."""
+
+
+class ResumeMismatch(RuntimeError):
+    """progress.jsonl was written under a different batch plan."""
 
 
 def layer_name(layer: int) -> str:
     return f"L{layer:02d}"
 
 
+# --- helpers kept for steps 03, 04 and 10 ---------------------------------------
+
+
 def left_pad(sequences: list[list[int]], pad_id: int):
-    """Left-pad to the longest sequence in the batch. Returns int64 tensors."""
+    """Left-pad to the longest sequence in the batch. Step 03 (Llama Guard) uses this."""
     import torch
 
     width = max(len(seq) for seq in sequences)
@@ -32,7 +53,8 @@ def left_pad(sequences: list[list[int]], pad_id: int):
 
 
 def pack_batches(lengths: list[int], budget: int) -> list[list[int]]:
-    """Greedy packs after the caller sorts by length. Cost is batch size times the padded width."""
+    """Sort by (length, index), then fill greedily: batch size times padded width <= budget.
+    A row longer than the budget runs alone."""
     order = sorted(range(len(lengths)), key=lambda index: (lengths[index], index))
     batches: list[list[int]] = []
     current: list[int] = []
@@ -40,11 +62,9 @@ def pack_batches(lengths: list[int], budget: int) -> list[list[int]]:
     for index in order:
         length = max(int(lengths[index]), 1)
         new_max = max(current_max, length)
-        new_cost = (len(current) + 1) * new_max
-        if current and new_cost > budget:
+        if current and (len(current) + 1) * new_max > budget:
             batches.append(current)
-            current = [index]
-            current_max = length
+            current, current_max = [index], length
         else:
             current.append(index)
             current_max = new_max
@@ -53,315 +73,245 @@ def pack_batches(lengths: list[int], budget: int) -> list[list[int]]:
     return batches
 
 
-def forward_hidden(model, input_ids, attention_mask, layers: list[int]) -> dict[int, tuple]:
-    """Last-token and mean residual streams. Positions match an unpadded run.
+def load_rows(split_dir: Path, position: str, layer: int) -> np.ndarray:
+    return np.load(Path(split_dir) / f"{position}_{layer_name(layer)}.npy", mmap_mode="r")
 
-    L means hidden_states[L], the output of block L. Index 0 is the embedding.
-    The mean skips padding and the BOS token, whose position is 0.
+
+# --- model -------------------------------------------------------------------------
+
+
+def truncate(model, max_layer: int):
+    """The decoder stack cut after block `max_layer`. The LM head is not used."""
+    base = model.model if hasattr(model, "model") and hasattr(model.model, "layers") else model
+    if len(base.layers) < max_layer:
+        raise ValueError(f"model has {len(base.layers)} blocks, need {max_layer}")
+    base.layers = base.layers[:max_layer]
+    base.config.num_hidden_layers = max_layer
+    return base
+
+
+def right_pad(rows: list[np.ndarray], pad_id: int):
+    """ids, attention mask and positions 0..W-1. Every read is by index below n."""
+    import torch
+
+    width = max(len(row) for row in rows)
+    ids = torch.full((len(rows), width), int(pad_id), dtype=torch.long)
+    mask = torch.zeros((len(rows), width), dtype=torch.long)
+    for index, row in enumerate(rows):
+        ids[index, : len(row)] = torch.as_tensor(np.asarray(row, dtype=np.int64))
+        mask[index, : len(row)] = 1
+    positions = torch.arange(width, dtype=torch.long).unsqueeze(0).expand(len(rows), width)
+    return ids, mask, positions
+
+
+def forward_reads(base, rows: list[np.ndarray], reads: list[list[int]], layers: list[int], *, pad_id: int = 0) -> dict:
+    """One padded forward pass. Returns {layer: {"last", "mean", "turn"}} as torch tensors.
+
+    last: position n-1. mean: positions 1..n-1, summed in float32. turn: every
+    position in `reads`, rows in order, concatenated. All taken from the same
+    block output, so a row's final turn reading equals its last-token vector.
     """
     import torch
 
-    pos = (attention_mask.cumsum(-1) - 1).clamp(min=0)
-    base = model.model if hasattr(model, "model") else model
-    out = base(
-        input_ids=input_ids,
-        attention_mask=attention_mask,
-        position_ids=pos,
-        output_hidden_states=True,
-        use_cache=False,
-    )
-    keep = attention_mask * (pos > 0)
-    keep_f = keep.to(dtype=out.hidden_states[0].dtype)
-    denom = keep_f.sum(1, keepdim=True).clamp(min=1)
-    result = {}
-    for layer in layers:
-        hidden = out.hidden_states[layer]
-        last = hidden[:, -1]
-        mean = (hidden * keep_f.unsqueeze(-1)).sum(1) / denom
-        result[layer] = (last, mean)
-    return result
+    device = next(base.parameters()).device
+    ids, mask, positions = right_pad(rows, pad_id)
+    ids, mask, positions = ids.to(device), mask.to(device), positions.to(device)
+    lengths = torch.as_tensor([len(row) for row in rows], device=device)
+    if int(lengths.min()) < 2:
+        raise ValueError("a row shorter than 2 tokens has no mean over positions 1 to n-1")
+    batch = torch.arange(len(rows), device=device)
+    span = torch.arange(ids.shape[1], device=device).unsqueeze(0)
+    weight = ((span >= 1) & (span < lengths.unsqueeze(1))).to(torch.float32)
+    turn_b = torch.as_tensor([b for b, r in enumerate(reads) for _ in r], dtype=torch.long, device=device)
+    turn_p = torch.as_tensor([p for r in reads for p in r], dtype=torch.long, device=device)
+    out: dict[int, dict] = {}
+
+    def make_hook(layer: int):
+        def hook(_module, _inputs, output):
+            hidden = output[0] if isinstance(output, tuple) else output
+            summed = torch.einsum("bw,bwd->bd", weight, hidden.float())
+            out[layer] = {
+                "last": hidden[batch, lengths - 1],
+                "mean": summed / (lengths - 1).unsqueeze(1).to(torch.float32),
+                "turn": hidden[turn_b, turn_p],
+            }
+
+        return hook
+
+    handles = [base.layers[layer - 1].register_forward_hook(make_hook(layer)) for layer in layers]
+    try:
+        with torch.inference_mode():
+            base(input_ids=ids, attention_mask=mask, position_ids=positions, use_cache=False)
+    finally:
+        for handle in handles:
+            handle.remove()
+    return out
 
 
-# Float16 saturates at 65,504. Massive activations sit at BOS, which is not stored.
-# A peak this close to the limit is a bug, so the run stops instead of rewriting the file.
-FLOAT16_PEAK = 60000
-SHARD_ROWS = 2000
-
-
-def _to_storage(values, dtype_store: str):
-    """Cast to the storage dtype. Non-finite values and float16 overflow stop the run."""
+def check_and_cast(values, what: str) -> tuple[np.ndarray, float]:
+    """Finite and under 65,504 in magnitude, then float16. Otherwise stop."""
     import torch
 
-    values = values.detach().float().cpu()
-    if not torch.isfinite(values).all():
-        raise RuntimeError("non-finite activation; refusing to store the cache")
-    peak = float(values.abs().max()) if values.numel() else 0.0
-    if dtype_store == "float16" and peak >= FLOAT16_PEAK:
-        raise RuntimeError(f"peak {peak:.0f} near the float16 limit; set dtype_store: float32")
-    if dtype_store == "float16":
-        return values.numpy().astype(np.float16), peak
-    return values.numpy().astype(np.float32), peak
+    if values.numel() == 0:
+        return np.zeros(tuple(values.shape), dtype=np.float16), 0.0
+    if not bool(torch.isfinite(values).all()):
+        raise OverflowStop(f"{what}: non-finite value")
+    peak = float(values.abs().max())
+    if not peak < FLOAT16_MAX:
+        raise OverflowStop(f"{what}: |value| {peak} is not under {FLOAT16_MAX}")
+    return values.to(torch.float16).cpu().numpy(), peak
 
 
-def _scratch_for(split: str, cfg) -> Path:
-    custom = getattr(cfg, "scratch_dir", None)
-    if custom:
-        return Path(custom)
-    return Path(os.environ.get("AMON_CACHE_TMP", "/tmp")) / "cache" / split
+# --- one split -------------------------------------------------------------------------
 
 
-def _iter_shards(shard_dir: Path) -> list[Path]:
-    if not shard_dir.is_dir():
-        return []
-    found = []
-    for path in shard_dir.iterdir():
-        if path.is_file() and path.name.startswith("part-") and path.suffix == ".npz" and ".tmp" not in path.name:
-            found.append(path)
-    return sorted(found)
+def plan_hash(batches: list[list[int]], budget: int, layers: list[int]) -> str:
+    text = json.dumps({"budget": int(budget), "layers": list(layers), "batches": batches}, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _next_serial(shards: list[Path]) -> int:
-    serials = [int(path.stem.split("-")[1]) for path in shards]
-    return max(serials) + 1 if serials else 0
+def _reading_layout(rows) -> tuple[np.ndarray, int]:
+    counts = np.array([len(r) for r in rows["read_positions"]], dtype=np.int64)
+    base = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    return base, int(counts.sum())
 
 
-def _read_ids(out_dir: Path) -> list[str]:
-    return [line.strip() for line in (out_dir / "split.ids").read_text().splitlines() if line.strip()]
+def _open(path: Path, shape: tuple[int, int], resume: bool):
+    if resume and path.is_file():
+        array = np.load(path, mmap_mode="r+")
+        if array.shape != shape or array.dtype != np.float16:
+            raise ResumeMismatch(f"{path} has shape {array.shape} {array.dtype}, expected {shape} float16")
+        return array
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return np.lib.format.open_memmap(path, mode="w+", dtype=np.float16, shape=shape)
 
 
-def _finals_complete(out_dir: Path, layers: list[int], n: int, hidden: int, np_dtype) -> bool:
-    if not (out_dir / "meta.parquet").is_file() or not (out_dir / "split.ids").is_file():
-        return False
-    for layer in layers:
-        for position in ("last", "mean"):
-            path = out_dir / f"{position}_{layer_name(layer)}.npy"
-            if not path.is_file():
-                return False
-            array = np.load(path, mmap_mode="r")
-            if array.shape != (n, hidden) or array.dtype != np_dtype:
-                return False
-    return True
-
-
-def _clear_partial(out_dir: Path) -> None:
-    for path in out_dir.glob("*.npy"):
-        path.unlink()
-    meta = out_dir / "meta.parquet"
-    if meta.exists():
-        meta.unlink()
-    peaks = out_dir / "peaks.json"
-    if peaks.exists():
-        peaks.unlink()
-    shutil.rmtree(out_dir / "shards", ignore_errors=True)
-
-
-def _open_memmaps(directory: Path, layers: list[int], n: int, hidden: int, np_dtype) -> dict:
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True)
-    stores = {}
-    for layer in layers:
-        for position in ("last", "mean"):
-            path = directory / f"{position}_{layer_name(layer)}.npy"
-            stores[(position, layer)] = np.lib.format.open_memmap(
-                path, mode="w+", dtype=np_dtype, shape=(n, hidden)
-            )
-    return stores
-
-
-def _apply_shards(stores, shard_dir: Path, layers: list[int]) -> tuple[set[int], dict]:
+def _done_batches(progress: Path, plan: str) -> tuple[set[int], dict]:
     done: set[int] = set()
-    peaks: dict[tuple[str, int], float] = {}
-    for path in _iter_shards(shard_dir):
-        with np.load(path) as data:
-            indices = np.asarray(data["indices"], dtype=np.int64)
-            for key in data.files:
-                if key == "indices" or key.startswith("peak__"):
-                    continue
-                position, layer_text = key.split("_L")
-                layer = int(layer_text)
-                stores[(position, layer)][indices] = np.asarray(data[key])
-            for layer in layers:
-                for position in ("last", "mean"):
-                    peak_key = f"peak__{position}_{layer_name(layer)}"
-                    if peak_key in data.files:
-                        peaks[(position, layer)] = max(peaks.get((position, layer), 0.0), float(data[peak_key]))
-            done.update(int(index) for index in indices)
+    peaks: dict[str, float] = {}
+    if not progress.is_file():
+        return done, peaks
+    for line in progress.read_text().splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        if entry["plan"] != plan:
+            raise ResumeMismatch("progress.jsonl comes from another batch plan; clear the split directory")
+        done.add(int(entry["batch"]))
+        for key, value in entry["peaks"].items():
+            peaks[key] = max(peaks.get(key, 0.0), float(value))
     return done, peaks
 
 
-def _write_shard(shard_dir: Path, serial: int, indices: list[int], chunks: dict, peaks: dict) -> None:
-    shard_dir.mkdir(parents=True, exist_ok=True)
-    final = shard_dir / f"part-{serial:06d}.npz"
-    tmp = shard_dir / f".part-{serial:06d}.tmp"
-    payload = {"indices": np.asarray(indices, dtype=np.int64)}
-    payload.update(chunks)
-    for (position, layer), peak in peaks.items():
-        payload[f"peak__{position}_{layer_name(layer)}"] = np.float64(peak)
-    with tmp.open("wb") as handle:
-        np.savez(handle, **payload)
-    os.replace(tmp, final)
-
-
-def _peaks_payload(peaks: dict) -> dict:
-    payload: dict[str, dict[str, float]] = {}
-    for (position, layer), peak in peaks.items():
-        payload.setdefault(layer_name(layer), {})[position] = float(peak)
-    return payload
-
-
-def _load_peaks(out_dir: Path) -> dict:
-    path = out_dir / "peaks.json"
-    if not path.is_file():
-        return {}
-    return json.loads(path.read_text())
-
-
-def cache_split(split: str, model, tok, cfg, out_dir: Path) -> dict:
-    """Write last_L*.npy and mean_L*.npy. Checkpoints are immutable shards.
-
-    Local memmaps live on the container scratch disk. Every shard_rows rows, an
-    npz of those row ids and arrays is renamed into place on `out_dir`. A
-    preemption loses at most the open shard. The manifest is written by stage 02
-    after verify_cache passes.
-
-    Items and their id order come from cfg.items, or from cfg.data_root / processed.
+def cache_split(
+    base,
+    tokens: np.ndarray,
+    offsets: np.ndarray,
+    rows,
+    out_dir: Path,
+    *,
+    layers: list[int],
+    budget: int,
+    pad_id: int = 0,
+    stop_after_batches: int | None = None,
+) -> dict:
+    """Cache one split. `rows` is the split's cache_inputs rows in output order,
+    with `row` (the .ids index used to find tokens), item_id, token_count and the
+    read lists. Arrays follow the order of `rows`; turn readings follow row then turn.
     """
     import pandas as pd
-    import torch
 
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    items = _items_for_split(split, cfg)
-    ids = items["item_id"].astype(str).tolist()
-    layers = [int(layer) for layer in cfg.layers]
-    hidden = int(model.config.hidden_size)
-    dtype_store = str(cfg.dtype_store)
-    np_dtype = np.float16 if dtype_store == "float16" else np.float32
-    shard_dir = out_dir / "shards"
-    if (out_dir / "split.ids").is_file() and _read_ids(out_dir) != ids:
-        _clear_partial(out_dir)
-    if (
-        (out_dir / "split.ids").is_file()
-        and _read_ids(out_dir) == ids
-        and not _iter_shards(shard_dir)
-        and _finals_complete(out_dir, layers, len(ids), hidden, np_dtype)
-    ):
-        return {"complete": True, "peaks": _load_peaks(out_dir), "out_dir": out_dir, "scratch": None}
-
-    (out_dir / "split.ids").write_text("".join(f"{item}\n" for item in ids))
-    sequences = []
-    for messages in items["messages"].tolist():
-        parsed = json.loads(messages) if isinstance(messages, str) else messages
-        sequences.append(tokenize_rendered(render_llama3(parsed, tok), tok))
-    lengths = [len(seq) for seq in sequences]
-    scratch = _scratch_for(split, cfg)
-    stores = _open_memmaps(scratch, layers, len(ids), hidden, np_dtype)
-    done, peaks = _apply_shards(stores, shard_dir, layers)
-    pad_id = int(getattr(tok, "pad_token_id", None) or 0)
-    device = next(model.parameters()).device
-    model.eval()
-    batches = pack_batches(lengths, int(cfg.token_budget_per_batch))
-    shard_rows = int(getattr(cfg, "shard_rows", SHARD_ROWS))
-    stop_after = getattr(cfg, "stop_after_batches", None)
-    serial = _next_serial(_iter_shards(shard_dir))
-    buffer_idx: list[int] = []
-    buffer = {(position, layer): [] for layer in layers for position in ("last", "mean")}
-
-    def flush() -> None:
-        nonlocal serial
-        if not buffer_idx:
-            return
-        chunks = {}
-        for layer in layers:
-            for position in ("last", "mean"):
-                rows = buffer[(position, layer)]
-                chunks[f"{position}_{layer_name(layer)}"] = np.stack(rows, axis=0)
-                buffer[(position, layer)] = []
-        _write_shard(shard_dir, serial, list(buffer_idx), chunks, peaks)
-        buffer_idx.clear()
-        serial += 1
-
+    rows = rows.reset_index(drop=True)
+    n = len(rows)
+    starts = np.asarray(offsets, dtype=np.int64)[rows["row"].to_numpy()]
+    lengths = rows["token_count"].to_numpy(dtype=np.int64)
+    if not np.array_equal(np.asarray(offsets)[rows["row"].to_numpy() + 1] - starts, lengths):
+        raise ValueError("offsets disagree with token_count")
+    read_base, n_reads = _reading_layout(rows)
+    hidden = int(base.config.hidden_size)
+    batches = pack_batches(lengths.tolist(), int(budget))
+    plan = plan_hash(batches, budget, layers)
+    progress = out_dir / "progress.jsonl"
+    resume = progress.is_file()
+    done, peaks = _done_batches(progress, plan)
+    stores = {}
+    for layer in layers:
+        for vector in VECTORS:
+            stores[(vector, layer)] = _open(out_dir / f"{vector}_{layer_name(layer)}.npy", (n, hidden), resume)
+        if n_reads:
+            stores[("turn", layer)] = _open(out_dir / "turns" / f"turn_{layer_name(layer)}.npy", (n_reads, hidden), resume)
     computed = 0
-    with torch.inference_mode():
-        for batch in batches:
-            pending = [index for index in batch if index not in done]
-            if not pending:
-                continue
-            ids_tensor, mask = left_pad([sequences[index] for index in pending], pad_id)
-            hidden_states = forward_hidden(model, ids_tensor.to(device), mask.to(device), layers)
-            stored = {}
-            batch_peaks = {}
-            for layer, (last, mean) in hidden_states.items():
-                last_np, last_peak = _to_storage(last, dtype_store)
-                mean_np, mean_peak = _to_storage(mean, dtype_store)
-                stored[("last", layer)] = last_np
-                stored[("mean", layer)] = mean_np
-                batch_peaks[("last", layer)] = last_peak
-                batch_peaks[("mean", layer)] = mean_peak
-            for key, array in stored.items():
-                stores[key][list(pending)] = array
-                for row, index in enumerate(pending):
-                    buffer[key].append(np.asarray(array[row]))
-            for key, peak in batch_peaks.items():
-                peaks[key] = max(peaks.get(key, 0.0), peak)
-            buffer_idx.extend(pending)
-            done.update(pending)
-            computed += 1
-            if len(buffer_idx) >= shard_rows:
-                flush()
-            if stop_after is not None and computed >= int(stop_after):
-                flush()
-                for array in stores.values():
-                    array.flush()
-                return {
-                    "complete": False,
-                    "peaks": _peaks_payload(peaks),
-                    "out_dir": out_dir,
-                    "scratch": scratch,
-                }
-    flush()
-    for key in list(stores):
-        stores.pop(key).flush()
+    for number, batch in enumerate(batches):
+        if number in done:
+            continue
+        seqs = [np.asarray(tokens[starts[i] : starts[i] + lengths[i]]) for i in batch]
+        reads = [list(rows["read_positions"].iat[i]) for i in batch]
+        result = forward_reads(base, seqs, reads, layers, pad_id=pad_id)
+        cast = {}
+        batch_peaks = {}
+        for layer in layers:
+            for vector in ("last", "mean", "turn"):
+                if vector == "turn" and not n_reads:
+                    continue
+                key = f"{vector}_{layer_name(layer)}"
+                cast[(vector, layer)], batch_peaks[key] = check_and_cast(result[layer][vector], f"batch {number} {key}")
+        index = np.asarray(batch, dtype=np.int64)
+        turn_rows = np.concatenate([np.arange(read_base[i], read_base[i + 1]) for i in batch]).astype(np.int64)
+        for (vector, layer), values in cast.items():
+            if vector == "turn":
+                if turn_rows.size:
+                    stores[(vector, layer)][turn_rows] = values
+            else:
+                stores[(vector, layer)][index] = values
+        for array in stores.values():
+            array.flush()
+        with progress.open("a") as handle:
+            handle.write(json.dumps({"batch": number, "plan": plan, "rows": len(batch), "peaks": batch_peaks}) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for key, value in batch_peaks.items():
+            peaks[key] = max(peaks.get(key, 0.0), value)
+        computed += 1
+        if stop_after_batches is not None and computed >= stop_after_batches:
+            return {"complete": False, "batches": len(batches), "done": len(done) + computed, "plan": plan}
+    stores.clear()
+    meta = pd.DataFrame({"item_id": rows["item_id"].astype(str), "token_count": lengths})
     for layer in layers:
-        for position in ("last", "mean"):
-            name = f"{position}_{layer_name(layer)}.npy"
-            shutil.copyfile(scratch / name, out_dir / name)
-    import gc
-
-    gc.collect()
-    norms = {}
-    copied = {}
-    for layer in layers:
-        copied[layer] = np.load(out_dir / f"last_{layer_name(layer)}.npy", mmap_mode="r")
-        norms[layer] = np.linalg.norm(np.asarray(copied[layer], dtype=np.float32), axis=1)
-    meta = pd.DataFrame({"item_id": ids, "token_count": lengths})
-    for layer in layers:
-        meta[f"norm_{layer_name(layer)}"] = norms[layer]
+        last = np.load(out_dir / f"last_{layer_name(layer)}.npy", mmap_mode="r")
+        meta[f"norm_{layer_name(layer)}"] = np.linalg.norm(np.asarray(last, dtype=np.float32), axis=1)
     meta.to_parquet(out_dir / "meta.parquet", index=False)
-    peak_payload = _peaks_payload(peaks)
-    (out_dir / "peaks.json").write_text(json.dumps(peak_payload, indent=2, sort_keys=True) + "\n")
-    copied.clear()
-    gc.collect()
-    shutil.rmtree(scratch, ignore_errors=True)
-    return {"complete": True, "peaks": peak_payload, "out_dir": out_dir, "scratch": None}
+    if n_reads:
+        _write_turns(rows, out_dir / "turns" / "turns.parquet")
+    return {
+        "complete": True,
+        "rows": n,
+        "tokens": int(lengths.sum()),
+        "readings": n_reads,
+        "batches": len(batches),
+        "plan": plan,
+        "peaks": peaks,
+    }
 
 
-def _items_for_split(split: str, cfg):
-    if getattr(cfg, "items", None) is not None:
-        items = cfg.items
-        if "role" in items.columns:
-            items = items.loc[items["role"] == split]
-        return items.reset_index(drop=True)
+def _write_turns(rows, path: Path) -> None:
     import pandas as pd
 
-    root = Path(cfg.data_root)
-    ids_path = root / "processed" / "splits" / f"{split}.ids"
-    ids = [line.strip() for line in ids_path.read_text().splitlines() if line.strip()]
-    items = pd.read_parquet(root / "processed" / "items.parquet")
-    items = items.set_index("item_id").loc[ids].reset_index()
-    return items
-
-
-def load_rows(split_dir: Path, position: str, layer: int) -> np.ndarray:
-    return np.load(split_dir / f"{position}_{layer_name(layer)}.npy", mmap_mode="r")
+    records = []
+    for index in range(len(rows)):
+        positions = list(rows["read_positions"].iat[index])
+        for turn, position in enumerate(positions):
+            records.append(
+                {
+                    "reading_row": len(records),
+                    "item_id": str(rows["item_id"].iat[index]),
+                    "ids_row": int(rows["row"].iat[index]),
+                    "turn": turn + 1,
+                    "n_turns": len(positions),
+                    "position": int(position),
+                    "prefix_len": int(rows["prefix_lengths"].iat[index][turn]),
+                    "kind": str(rows["reading_kinds"].iat[index][turn]),
+                    "long_context": bool(rows["long_context"].iat[index][turn]),
+                }
+            )
+    pd.DataFrame(records).to_parquet(path, index=False)

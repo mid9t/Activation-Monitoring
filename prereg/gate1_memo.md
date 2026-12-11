@@ -309,7 +309,3 @@ DeepMind's rules come from Kramár et al. (2026), *Building Production-Ready Pro
   favor it in condition (a).
 - A2 (1,326 items), XSTest (224) and A1's 100 templates give wide intervals; no A2-only claim is made.
 - No multi-turn, long-context or adaptive data; hard negatives are synthetic and span many harm areas.
-
-## Amendments after the tag
-
-**2026-12-09.** STOP B re-read. The keyed-hash ordering (83f6c21) redrew the twin requests: 41 of the 50 differ from the list the owner read on Dec 1 and 2. The owner read the final 50 (build c9c2c6e, `processed/reports/twin_requests.json`) and accepted all of them. No data change.
