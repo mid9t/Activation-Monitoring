@@ -130,6 +130,11 @@ def test_agreement_flags_a_stored_vector_that_differs(cached, tmp_path):
     base = truncate(_script().tiny_llama(24), 24)
     result = agreement_check(base, cache, inputs, table, ["tr-0", "tr-1"], [8, 12, 16, 20, 24], 0.999)
     assert not result["pass"] and any(p.startswith("tr-0 last L08") for p in result["problems"])
+    assert result["min_cosine_at"]["item_id"] == "tr-0" and result["min_cosine_at"]["split"] == "train"
+    assert (result["min_cosine_at"]["layer"], result["min_cosine_at"]["vector"]) == ("L08", "last")
+    assert result["min_cosine_at"]["cosine"] == result["min_cosine"]
+    assert (result["max_abs_diff_at"]["item_id"], result["max_abs_diff_at"]["layer"]) == ("tr-0", "L08")
+    assert result["max_abs_diff_at"]["abs_diff"] == result["max_abs_diff"]
 
 
 def test_hooks_check_refuses_a_model_with_no_block_past_the_last_layer():

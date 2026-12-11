@@ -43,8 +43,11 @@ def _row_tokens(inputs_dir: Path, split: str, row) -> np.ndarray:
 
 def agreement_check(base, cache_dir: Path, inputs_dir: Path, table, item_ids: list[str], layers: list[int],
                     min_cosine: float) -> dict:
-    """Each item rerun alone, without padding: last, mean and turn vectors at cosine >= min_cosine."""
+    """Each item rerun alone, without padding: last, mean and turn vectors at cosine >= min_cosine.
+    Records where the minimum cosine and the largest absolute difference occur (item, split, layer, vector)."""
     problems, worst, max_abs = [], 1.0, 0.0
+    worst_at: dict | None = None
+    max_abs_at: dict | None = None
     index = table.set_index("item_id")
     for item in item_ids:
         row = index.loc[item]
@@ -65,11 +68,16 @@ def agreement_check(base, cache_dir: Path, inputs_dir: Path, table, item_ids: li
                 pairs.append(("turn", stored, _np(fresh[layer]["turn"])))
             for vector, stored, got in pairs:
                 score = _cosine(stored, got)
-                worst = min(worst, score)
-                max_abs = max(max_abs, float(np.max(np.abs(np.asarray(stored, np.float32) - got))))
+                diff = float(np.max(np.abs(np.asarray(stored, np.float32) - got)))
+                where = {"item_id": item, "split": split, "layer": name, "vector": vector}
+                if worst_at is None or score < worst:
+                    worst, worst_at = score, {**where, "cosine": score}
+                if max_abs_at is None or diff > max_abs:
+                    max_abs, max_abs_at = diff, {**where, "abs_diff": diff}
                 if score < min_cosine:
                     problems.append(f"{item} {vector} {name}: cosine {score:.6f}")
-    return _result("agreement", "agreement", problems, items=len(item_ids), min_cosine=worst, max_abs_diff=max_abs)
+    return _result("agreement", "agreement", problems, items=len(item_ids), min_cosine=worst, max_abs_diff=max_abs,
+                   min_cosine_at=worst_at, max_abs_diff_at=max_abs_at)
 
 
 def _turn_start(table, split: str, position: int) -> int:
@@ -391,6 +399,12 @@ def _layer_peaks(manifest: dict) -> dict[str, float]:
     return dict(sorted(peaks.items()))
 
 
+def _where(at: dict | None) -> str:
+    if not at:
+        return "(location not recorded)"
+    return f"item {at['item_id']}, split {at['split']}, layer {at['layer']}, vector {at['vector']}"
+
+
 def _details(report: dict, cache_dir: Path) -> list[str]:
     manifest_path = Path(cache_dir) / "manifest.json"
     if not manifest_path.is_file():
@@ -410,8 +424,9 @@ def _details(report: dict, cache_dir: Path) -> list[str]:
         "",
         "## Model checks (from the run record, kept in verify/report.json)",
         "",
-        f"- Agreement: {agreement.get('items')} items, minimum cosine {agreement.get('min_cosine')}, "
-        f"largest absolute difference {agreement.get('max_abs_diff')}: {'pass' if agreement.get('pass') else 'FAIL'}.",
+        f"- Agreement: {agreement.get('items')} items, minimum cosine {agreement.get('min_cosine')} at "
+        f"{_where(agreement.get('min_cosine_at'))}, largest absolute difference {agreement.get('max_abs_diff')} at "
+        f"{_where(agreement.get('max_abs_diff_at'))}: {'pass' if agreement.get('pass') else 'FAIL'}.",
         f"- Prefixes: {prefixes.get('conversations')} conversations, {prefixes.get('prefixes')} prefixes, "
         f"minimum cosine {prefixes.get('min_cosine')}: {'pass' if prefixes.get('pass') else 'FAIL'}.",
         "",

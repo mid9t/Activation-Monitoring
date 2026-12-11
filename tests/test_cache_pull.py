@@ -85,6 +85,7 @@ def test_cache_report_carries_stop_f_details(cached, tmp_path):  # noqa: F811
                          reports_dir=reports, hidden=16, expect_modal=False, compare=compare,
                          modal_report=modal_report, backup="Second-disk copy owed.")
     text = (reports / "cache_report.md").read_text()
+    assert "(location not recorded)" not in text  # the fixture run records where the minimum is
     for needle in ("## Provenance", "Code commit `" + "d" * 40, "minimum cosine", "largest absolute difference",
                    "## Overflow", "| L08 |", "| L24 |", "## Splits", "| total |", "## Runs", "## Verify on Modal",
                    "## Interrupted copy against the fresh run", "Identical files:", "## Backup", "Second-disk copy owed."):
