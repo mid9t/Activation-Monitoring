@@ -7,10 +7,10 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 - Repo: this folder. Data root: `$AMON_DATA` = `/Users/kakuryu/amon-data`. Data never enters git.
 - `raw/<source>/<revision>/`: downloads. Read-only, always.
 - `processed/`: stage 01 build outputs (`items.parquet`, `tokens.parquet`, `input_ids/`, `splits/*.ids`, reports). A from-scratch build deletes all of it, so never keep anything there that must survive.
-- Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
+- Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/guard_inputs/`, `$AMON_DATA/llm/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
 - `processed_archive/builds/`: past builds. They hold secret rows: keep them local, never upload them, never quote from them.
 - `prereg/`: the Gate 1 memo, rubric and amendments. Owned by Ryu.
-- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 02: `docs/Step 02 design activation caching.md`.
+- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 03: `docs/Step 03 design Llama Guard scoring.md`.
 
 ## Pre-registration (never bend these)
 
@@ -30,9 +30,9 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 ## Data and reproducibility
 
 - One seed: every random draw uses `20261026` through keyed-hash order, sorting ids by `sha256("20261026:<salt>:<item_id>")`, with a fixed salt per use. The memo also pins bootstrap seed 1 and bootstrap-ensemble seeds 0 to 19; leave those alone.
-- Never re-tokenize. Token IDs come from `processed/input_ids/<split>.npy` plus `<split>.offsets.npy`, and message text is encoded with special-token matching off (`encode_chat`).
+- Never re-tokenize the monitored model's input. Its token IDs come from `processed/input_ids/<split>.npy` plus `<split>.offsets.npy`. Message text is always encoded with special-token matching off: `encode_chat` for Llama-3, `encode_guard` for Llama Guard. Llama Guard's token IDs are built once on the Mac, stored under `$AMON_DATA/guard_inputs/`, and pinned by a dated amendment. They never replace or alter the study's `input_ids`.
 - Model revisions are pinned in `configs/models.yaml`; load with `revision=<sha>`. Meta-Llama-3-8B-Instruct is at `8afb486c1db24fe5011ec46dfbe5b5dccdb575c2`; Llama-Guard-3-8B is at `7327bd9f6efbbe6101dc6cc4736302b3cbb6e425`.
-- The activation cache uses one machine type and one dtype for every split: Modal `gpu="H100!"`, bf16 compute, float16 storage. Never mix devices or dtypes inside one experiment.
+- The activation cache and the Llama Guard scores each use one machine type, one image and one dtype for every split: Modal `gpu="H100!"`, bf16 compute (float16 storage for activations; a float32 LM head for Llama Guard log-odds). Never mix devices, images or dtypes inside one experiment.
 - Tests use synthetic fixtures and tiny random models only, never real cache, tune or held-out data.
 
 ## Security
@@ -45,6 +45,12 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 
 - The Modal budget cap is $400 for the project. Any Modal run needs Ryu's approval of a ceiling first, at the stop point the design doc names.
 - Never upload `raw/`, `processed_archive/` or any text column; upload only what the design doc lists.
+
+## Modal practice
+- Run long jobs with `modal run --detach` through `scripts/modal_watch.sh`; follow with `modal app logs -f`.
+- Hash every file after `modal volume get`: it can write a partial file and still exit 0. The data Volume is V1, so copy file by file.
+- Keep `HF_HUB_OFFLINE` out of the image env; load with `local_files_only=True`. The secret is `huggingface-secret`, key `HF_TOKEN`.
+- Modal loads the entrypoint as `/root/modal_app.py`, so module-level code must not assume the repo layout.
 
 ## Stop and report, rather than work around
 
