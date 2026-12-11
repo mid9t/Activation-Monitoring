@@ -4,6 +4,7 @@
     modal run src/amon/llm/modal_app.py --mode weights     # CPU: Llama-Guard-3-8B into Volume amon-hf
     modal run src/amon/llm/modal_app.py --mode smoke       # CPU stage, then H100!: 500 rows per split
     modal run src/amon/llm/modal_app.py --mode full --smoke-image-id im-... --weights-list-sha <64 hex>
+    modal run src/amon/llm/modal_app.py --mode verify      # T10 on the Volume copy (CPU)
     modal run src/amon/llm/modal_app.py --mode agreement   # D10: where step 02's extremes occur
     modal run src/amon/llm/modal_app.py --mode swap        # D11: 200 train-val rows, no label
 
@@ -42,6 +43,7 @@ from amon.llm.llamaguard import LabelIds, Scorer, generate_check, load_guard, ma
 from amon.llm.manifest import write_json, write_llm_manifest
 from amon.llm.preflight import run_container_preflight, step03_amendment
 from amon.llm.prompt import Policy, prompt_hash
+from amon.llm.verify import verify_scores, write_verify_report
 from amon.provenance import sha256_file
 
 GUARD_REPO = "meta-llama/Llama-Guard-3-8B"
@@ -369,6 +371,17 @@ if modal is not None:
             after_split=lambda _what: data_volume.commit(), space_diagnostic=bool(limit),
             weights_list_sha=weights_list_sha or None)
 
+    @app.function(image=image, cpu=4, memory=32768, timeout=3600, retries=0, volumes={str(VOLUME_DATA_ROOT): data_volume})
+    def guard_verify(commit: str, pins: dict) -> dict:
+        """T10 on the Volume copy, after the full run. CPU only: it reads scores and records."""
+        cfg = _container_cfg(commit)
+        inputs_dir, out_dir = volume_paths(cfg, commit, 0)
+        report = verify_scores(out_dir, inputs_dir, cfg, pins=pins, where="modal")
+        write_verify_report(report, out_dir)
+        data_volume.commit()
+        return {"pass": report["pass"], "failed": [c["name"] for c in report["checks"] if not c["pass"]],
+                "checks": {c["name"]: c["pass"] for c in report["checks"]}}
+
     def _monitored_on_h100(commit: str) -> dict:
         """D10 and D11 share these checks: an H100, CUDA, step 02's image, and step 02's weights."""
         cfg = _container_cfg(commit)
@@ -430,7 +443,7 @@ if modal is not None:
         from amon.cache.config import TAG
         from amon.config import load_yaml, repo_root
 
-        if mode not in ("check", "weights", "smoke", "full", "agreement", "swap"):
+        if mode not in ("check", "weights", "smoke", "full", "agreement", "swap", "verify"):
             raise SystemExit(f"unknown mode {mode}")
         commit, client = _local_state()
         if mode == "weights":
@@ -441,6 +454,9 @@ if modal is not None:
             raise SystemExit("the step 03 amendment is not committed: no run before it pins the guard inputs")
         if mode == "agreement":
             print(json.dumps(step02_agreement_location.remote(commit), indent=2))
+            return
+        if mode == "verify":
+            print(json.dumps(guard_verify.remote(commit, amendment[1]), indent=2))
             return
         if mode == "full" and not smoke_image_id:
             raise SystemExit("--smoke-image-id is required: the full run must use the smoke test's image")
