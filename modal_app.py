@@ -130,11 +130,10 @@ def cache_role(role: str, commit: str, limit: int = 0):
 
 @app.function(**GPU_KW)
 def guard_roles(roles: str, commit: str, limit: int = 0):
-    _assert_cuda()
-    args = ["--roles", roles]
-    if limit:
-        args += ["--limit", str(limit)]
-    _run("03_score_llamaguard.py", *args, commit=commit, limit=limit)
+    raise SystemExit(
+        "retired: step 03 runs only on H100! through src/amon/llm/modal_app.py "
+        "(one machine type for every split); this A100 function must not score anything"
+    )
 
 
 @app.function(**CPU_KW, cpu=16, memory=65536)
@@ -168,19 +167,10 @@ def main(step: str, limit: int = 0, roles: str = ""):
             "retired: step 02 runs only on H100! through src/amon/cache/modal_app.py; "
             "--step cache starts no container"
         )
-    elif step == "guard-trainval":
-        guard_roles.remote("trainval", commit, limit)
-    elif step == "guard-rest":
-        rest = [role for role in ROLES if role not in ("train", "trainval")]
-        _raise_failed(
-            rest,
-            list(
-                guard_roles.map(
-                    rest,
-                    kwargs={"commit": commit, "limit": limit},
-                    return_exceptions=True,
-                )
-            ),
+    elif step in ("guard-trainval", "guard-rest"):
+        raise SystemExit(
+            "retired: step 03 runs only on H100! through src/amon/llm/modal_app.py; "
+            f"--step {step} starts no container"
         )
     elif step == "probe":
         train_probe.remote(commit)

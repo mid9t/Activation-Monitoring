@@ -4,3 +4,56 @@ policy_decided: true            # set true in the same commit as extra_category
 min_two_token_mass: 0.9
 generate_check_n: 200
 threshold_rule: fit_on_tune      # reference: log_odds = 0
+
+# Step 03: docs/Step 03 design Llama Guard scoring.md. Memo section 7 governs the six lines above.
+# The guard repo and revision are read from configs/models.yaml (amon.llm.config.load_llm_config).
+policy_commit: 49c9ea2           # memo section 7: fixed the policy before any score existed
+min_mass_share: 0.99             # format gate: two-token mass >= min_two_token_mass on this share of rows
+min_generate_agreement: 0.99     # format gate: greedy generation agrees with the scored label
+max_new_tokens: 8
+label_tokens: {safe: "safe", unsafe: "unsafe"}
+category_suffix: ["unsafe", "\n", "S"]   # D7: the 3 tokens before the category read
+n_categories: 14
+compute_dtype: bfloat16
+head_dtype: float32              # D4: LM head in float32 on the bf16 final hidden state
+attention: sdpa
+padding: right                   # positions 0 to n-1 (D4)
+deterministic: true
+token_budget_per_batch: 32768    # padded tokens per batch; tuned in the smoke test
+gpu: "H100!"                     # the "!" stops Modal from moving the job to an H200
+timeout_hours: 6
+expected_image_id: im-pkzmmXl1lIJGf3Y8eAdEm2   # D9: step 02's image, reused unchanged
+seed: 20261026                   # keyed-hash order: sha256("20261026:<salt>:<item_id>")
+salts:
+  smoke: llm_smoke
+  generate: llm_generate/<split>
+  verify: llm_verify
+  verify_mt: llm_verify_mt
+  policy_review: policy_review
+smoke_rows_per_split: 500
+policy_review_n: 50
+verify_n: 200
+verify_min_per_split: 8
+verify_n_longest: 4
+verify_n_multiturn: 16
+verify_log_odds_tolerance: 0.25  # proposed in the design; reviewed at STOP H
+verify_mass_tolerance: 0.01
+build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+build_hash_list: processed_archive/builds/c9c2c6e90fd8b78e079066bae82579e966fe5830_20261209T134146Z/sha256.txt
+first_split: trainval            # records the policy hash before any other role (memo section 7)
+expected_counts: {rows: 262690, multiturn_rows: 449, readings: 14189, branches: 276430, c_rows: 20000, c_code: 10000}
+# D8, I-04: Llama Guard 3's eight languages (model card): WildChat's name -> fastText lid.176's code.
+lg_languages:
+  English: en
+  French: fr
+  German: de
+  Hindi: hi
+  Italian: it
+  Portuguese: pt
+  Spanish: es
+  Thai: th
+model_key: llama-guard-3-8b@7327bd9
+# Output roots. Never under processed/, raw/ or prereg/.
+inputs_root: ${AMON_DATA}/guard_inputs
+output_root: ${AMON_DATA}/llm
+reports_dir: ${AMON_DATA}/reports/step03

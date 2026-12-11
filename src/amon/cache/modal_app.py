@@ -146,23 +146,34 @@ def cuda_gpu_name() -> str:
     return torch.cuda.get_device_name(0) if torch.cuda.is_available() else "no CUDA device"
 
 
-def snapshot_dir(hf_root: Path) -> Path:
-    """Where huggingface_hub puts the pinned revision under cache_dir=hf_root."""
-    org, name = REPO_ID.split("/")
-    return Path(hf_root) / f"models--{org}--{name}" / "snapshots" / REVISION
+def snapshot_dir(hf_root: Path, repo: str = REPO_ID, revision: str = REVISION) -> Path:
+    """Where huggingface_hub puts the pinned revision of `repo` under cache_dir=hf_root."""
+    org, name = repo.split("/")
+    return Path(hf_root) / f"models--{org}--{name}" / "snapshots" / revision
 
 
-def weights_list_path(hf_root: Path) -> Path:
-    return Path(hf_root) / "amon" / f"weights_sha256_{REVISION}.txt"
+def weights_list_path(hf_root: Path, revision: str = REVISION) -> Path:
+    return Path(hf_root) / "amon" / f"weights_sha256_{revision}.txt"
+
+
+def download_snapshot(hf_root: Path, repo: str = REPO_ID, revision: str = REVISION) -> dict:
+    """Download one pinned revision (weights and configs only, no tokenizer), then write its hash list."""
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(repo, revision=revision, cache_dir=str(hf_root), allow_patterns=WEIGHT_PATTERNS)
+    want = snapshot_dir(hf_root, repo, revision)
+    if Path(path).resolve() != want.resolve():
+        raise PreflightError(f"snapshot_download returned {path}, not {want}")
+    return write_weights_list(hf_root, repo, revision)
 
 
 def _snapshot_files(snap: Path) -> list[str]:
     return sorted(str(p.relative_to(snap)) for p in snap.rglob("*") if p.is_file())
 
 
-def write_weights_list(hf_root: Path) -> dict:
+def write_weights_list(hf_root: Path, repo: str = REPO_ID, revision: str = REVISION) -> dict:
     """SHA-256 of every downloaded file of the pinned revision, written next to the HF cache."""
-    snap = snapshot_dir(hf_root)
+    snap = snapshot_dir(hf_root, repo, revision)
     if not snap.is_dir():
         raise PreflightError(f"no snapshot at {snap}")
     files = _snapshot_files(snap)
@@ -174,16 +185,16 @@ def write_weights_list(hf_root: Path) -> dict:
     if missing:
         raise PreflightError(f"snapshot lacks shards {missing}")
     lines = [f"{sha256_file(snap / name)}  {name}" for name in files]
-    out = weights_list_path(hf_root)
+    out = weights_list_path(hf_root, revision)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(lines) + "\n")
     return {"snapshot": str(snap), "list": str(out), "list_sha256": sha256_file(out), "files": len(files)}
 
 
-def verify_weights(hf_root: Path) -> dict:
+def verify_weights(hf_root: Path, repo: str = REPO_ID, revision: str = REVISION) -> dict:
     """Before loading: the snapshot is the pinned revision's path and every file matches the list."""
-    snap = snapshot_dir(hf_root)
-    listed = weights_list_path(hf_root)
+    snap = snapshot_dir(hf_root, repo, revision)
+    listed = weights_list_path(hf_root, revision)
     if not snap.is_dir():
         raise PreflightError(f"no snapshot at {snap}")
     if not listed.is_file():
@@ -199,7 +210,7 @@ def verify_weights(hf_root: Path) -> dict:
     bad = [name for name in files if sha256_file(snap / name) != expected[name]]
     if bad:
         raise PreflightError(f"weights hash mismatch: {bad}")
-    return {"snapshot": str(snap), "revision": REVISION, "list": str(listed),
+    return {"snapshot": str(snap), "revision": revision, "list": str(listed),
             "list_sha256": sha256_file(listed), "files": len(files)}
 
 
@@ -461,12 +472,7 @@ if modal is not None:
     @app.function(image=image, volumes={str(VOLUME_HF): hf_volume}, secrets=[modal.Secret.from_name(HF_SECRET, required_keys=[HF_SECRET_KEY])],
                   cpu=4, memory=16384, timeout=2 * 3600, retries=0)
     def download_weights() -> dict:
-        from huggingface_hub import snapshot_download
-
-        path = snapshot_download(REPO_ID, revision=REVISION, cache_dir=str(VOLUME_HF), allow_patterns=WEIGHT_PATTERNS)
-        if Path(path).resolve() != snapshot_dir(VOLUME_HF).resolve():
-            raise PreflightError(f"snapshot_download returned {path}, not {snapshot_dir(VOLUME_HF)}")
-        listed = write_weights_list(VOLUME_HF)
+        listed = download_snapshot(VOLUME_HF)
         hf_volume.commit()
         return listed
 
