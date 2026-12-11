@@ -293,9 +293,11 @@ def run_job(
     """Preflight, then cache every split in file-name order. `gpu_name=None` is the
     local CPU entrypoint, where check 9 is recorded as skipped."""
     started = time.time()
+    cuda_is_available = None  # the local CPU entrypoint does not ask
     if gpu_name is not None:
         require_h100(gpu_name)
-        if not cuda_available():
+        cuda_is_available = bool(cuda_available())
+        if not cuda_is_available:
             raise PreflightError("torch.cuda.is_available() is false on the GPU container")
     out_dir = Path(out_dir)
     preflight = run_container_preflight(
@@ -376,7 +378,7 @@ def run_job(
                   "turn_readings": True, "compute_dtype": cfg["compute_dtype"], "storage_dtype": cfg["dtype_store"],
                   "attention": cfg["attention"], "padding": cfg["padding"], "token_budget": budget,
                   "deterministic": bool(cfg["deterministic"])},
-        "machine": {"gpu": gpu_name, **machine_info()},
+        "machine": {"gpu": gpu_name, "cuda_is_available": cuda_is_available, **machine_info()},
         "draws": {"seed": int(cfg["seed"]), "salts": cfg["salts"], "smoke_rows_per_split": limit or None,
                   "smoke_ids_sha256": sha256_file(out_dir / "smoke_ids.txt") if limit else None,
                   "verify_sample": draws["sample"], "verify_multiturn": draws["multiturn"],

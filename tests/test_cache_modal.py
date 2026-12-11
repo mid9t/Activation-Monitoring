@@ -455,3 +455,35 @@ def test_image_env_is_online_and_the_model_loads_local_files_only(monkeypatch):
     modal_app.load_monitored(Path("/hf"), device="cpu")
     assert seen["local_files_only"] is True
     assert seen["revision"] == modal_app.REVISION and seen["cache_dir"] == "/hf"
+
+
+def test_run_record_keeps_cuda_is_available(fx):
+    script = _script()
+    out = fx.data / "cache" / "cuda_field"
+    record = run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=out, data_root=fx.data,
+                     cfg=cfg_for(fx.data), model_loader=lambda: script.tiny_llama(24), gpu_name=None, limit=1)
+    assert record["machine"]["cuda_is_available"] is None  # the local CPU entrypoint does not ask
+    calls = []
+
+    def available():
+        calls.append(1)
+        return True
+
+    with pytest.raises(AssertionError, match="must not load"):  # reaches the loader after the CUDA check
+        run_job(inputs_dir=fx.data / "cache_inputs" / "c9c2c6e", out_dir=fx.data / "cache" / "cuda_gpu",
+                data_root=fx.data, cfg=cfg_for(fx.data), model_loader=_boom, gpu_name="NVIDIA H100 80GB HBM3",
+                cuda_available=available, image_id="im-1")
+    assert calls == [1]
+
+
+def test_verify_flags_a_run_that_recorded_cuda_unavailable():
+    from amon.cache.verify import check_machine_type
+
+    run = {"started": "t", "image_id": "im-1", "modal_client": "1.7.0",
+           "machine": {"gpu": "NVIDIA H100 80GB HBM3", "cuda_is_available": True},
+           "model": {"compute_dtype": "bfloat16", "storage_dtype": "float16"}}
+    assert check_machine_type([run], expect_modal=True)["pass"]
+    older = {**run, "machine": {"gpu": "NVIDIA H100 80GB HBM3"}}
+    assert check_machine_type([older], expect_modal=True)["pass"]
+    bad = {**run, "machine": {**run["machine"], "cuda_is_available": False}}
+    assert not check_machine_type([bad], expect_modal=True)["pass"]

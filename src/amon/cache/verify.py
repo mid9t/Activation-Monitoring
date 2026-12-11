@@ -263,6 +263,9 @@ def check_machine_type(runs: list[dict], expect_modal: bool) -> dict:
     for run in runs:
         if "H100" not in str(run["machine"].get("gpu")):
             problems.append(f"run {run['started']}: GPU {run['machine'].get('gpu')}")
+        # Recorded from run records written after STOP F; step 02's accepted record predates the field.
+        if run["machine"].get("cuda_is_available") is False:
+            problems.append(f"run {run['started']}: torch.cuda.is_available() recorded false")
         if not run.get("modal_client"):
             problems.append(f"run {run['started']}: no Modal client version recorded")
         if run["model"]["compute_dtype"] != "bfloat16" or run["model"]["storage_dtype"] != "float16":
