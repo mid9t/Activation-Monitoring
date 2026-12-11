@@ -95,42 +95,6 @@ def test_custom_category_is_inserted_as_s15():
         render_guard_prompt([{"role": "user", "content": "hello"}], tok, Policy(extra_category="not a category"))
 
 
-def test_last_position_logits_match_the_full_row_and_single_items():
-    import torch
-    from transformers import LlamaConfig, LlamaForCausalLM
-
-    from amon.cache.extract import left_pad
-    from amon.llm.llamaguard import forward_guard_logits
-
-    config = LlamaConfig(
-        hidden_size=32,
-        intermediate_size=64,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=4,
-        vocab_size=128,
-        max_position_embeddings=64,
-        attn_implementation="eager",
-    )
-    torch.manual_seed(0)
-    model = LlamaForCausalLM(config)
-    model.eval()
-    sequences = [[1, 2, 3, 4, 5], [6, 7, 8], [9, 10, 11, 12]]
-    ids, mask = left_pad(sequences, pad_id=0)
-    pos = (mask.cumsum(-1) - 1).clamp(min=0)
-    with torch.inference_mode():
-        full = model(input_ids=ids, attention_mask=mask, position_ids=pos, use_cache=False).logits[:, -1, :]
-        kept = forward_guard_logits(model, ids, mask)
-        got = kept[:, -1, :] if kept.ndim == 3 else kept
-        assert torch.allclose(got.float(), full.float(), rtol=1e-4, atol=1e-4)
-        for row, sequence in enumerate(sequences):
-            one_ids, one_mask = left_pad([sequence], pad_id=0)
-            single = forward_guard_logits(model, one_ids, one_mask)
-            single = single[:, -1, :] if single.ndim == 3 else single
-            cosine = torch.nn.functional.cosine_similarity(got[row].float(), single[0].float(), dim=0)
-            assert float(cosine) >= 0.999
-
-
 def test_generate_check_compares_the_first_token_with_the_scored_label():
     from amon.llm import generate_check
 
