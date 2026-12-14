@@ -68,14 +68,11 @@ def main() -> int:
     if len(rows) != len(members):
         raise SystemExit("items.parquet does not hold every row of the group")
 
-    ordinary = {}
-    for split in ("train", "tune"):
-        guard_read(split, ["item_id", "cell"])
-    cells = pd.read_parquet(processed / "items.parquet", columns=["item_id", "cell"], filters=[("item_id", "in", ids["train"] + ids["tune"])])
-    wildchat = set(cells.loc[cells["cell"] == "ordinary", "item_id"])
-    for split in ("train", "tune"):
-        mask = np.array([item in wildchat for item in ids[split]])
-        ordinary[split] = {"rows": int(mask.sum()), "median_z": float(np.median(z[split][mask])), "above_threshold": int(np.sum(z[split][mask] > np.array(cuts[split])[mask]))}
+    # Train only. D7: step 04 computes no probe metric on the tune pool.
+    train_cells = pd.read_parquet(processed / "items.parquet", columns=["item_id", "cell"], filters=[("item_id", "in", ids["train"])])
+    wildchat = set(train_cells.loc[train_cells["cell"] == "ordinary", "item_id"])
+    mask = np.array([item in wildchat for item in ids["train"]])
+    ordinary = {"train": {"rows": int(mask.sum()), "median_z": float(np.median(oof[mask])), "above_threshold": int(np.sum(oof[mask] > np.array(cuts["train"])[mask]))}}
     summary = {split: {"rows": len(part), "median_z": float(part["z"].median()), "above_threshold": int(part["above_threshold"].sum())} for split, part in out.groupby("split")}
     write_json(paths.reports_dir / "stop_k_tables.json", {
         "git": git_state(), "store_sha256_txt": sha256_file(store / "sha256.txt"), "candidate": record["candidate"],
