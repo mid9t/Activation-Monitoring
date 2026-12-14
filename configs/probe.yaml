@@ -39,4 +39,10 @@ output_root: ${AMON_DATA}/probes
 reports_dir: ${AMON_DATA}/reports/step04
 
 # Set by a commit after STOP K, never by a run.
-selected: {layer: TBD, C: TBD, store: TBD, weights_sha256: TBD, scaler_sha256: TBD}
+# Accepted by Ryu at STOP K, 2026-12-14.
+selected:
+  layer: 12
+  C: 1.0e-3
+  store: ${AMON_DATA}/probes/llama3-8b-instruct@8afb486/c9c2c6e
+  weights_sha256: 71cdbf779c41183cfdfa0d30b44fdb48b6c1a4596cd7bbbb40ab75fc8d5fadfc
+  scaler_sha256: f210c5630dbd499bacc5f4782dae50922fecf7fc9914d0f1d1278506746ec93c

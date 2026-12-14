@@ -14,10 +14,11 @@ ROOTS = ("cache_root", "output_root", "reports_dir")
 
 
 def load_probe_config(path: Path | None = None) -> dict:
-    """probe.yaml with ${VAR} expanded in the roots."""
+    """probe.yaml with ${VAR} expanded in the roots and in selected.store."""
     data = load_yaml(Path(path) if path else configs_dir() / "probe.yaml")
     for key in ROOTS:
         data[key] = _expand(data[key])
+    data["selected"]["store"] = _expand(data["selected"]["store"])
     return data
 
 

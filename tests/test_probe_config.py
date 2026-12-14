@@ -1,5 +1,8 @@
 """configs/probe.yaml against the tagged memo, and where step 04 may write."""
 
+import re
+from pathlib import Path
+
 from amon.cache.config import forbidden_output, memo_hashes, tagged_file
 from amon.config import load_config
 from amon.probe.config import load_probe_config, memo_config_problems, memo_probe, probe_paths
@@ -20,8 +23,15 @@ def test_probe_config_matches_memo():
     assert set(cfg["train_cells"].values()) == set(load_config("gate1.yaml")["weights"])
 
 
-def test_selected_names_the_probe_files():
-    assert set(load_config("probe.yaml")["selected"]) == {"layer", "C", "store", "weights_sha256", "scaler_sha256"}
+def test_selected_names_the_probe_files(tmp_path, monkeypatch):
+    """The probe accepted at STOP K: a layer and C from the grid, this config's own store, and two file hashes."""
+    monkeypatch.setenv("AMON_DATA", str(tmp_path))
+    cfg = load_probe_config()
+    selected = cfg["selected"]
+    assert set(selected) == {"layer", "C", "store", "weights_sha256", "scaler_sha256"}
+    assert selected["layer"] in cfg["layers"] and selected["C"] in cfg["Cs"]
+    assert Path(selected["store"]) == probe_paths(cfg).store_dir
+    assert all(re.fullmatch("[0-9a-f]{64}", selected[key]) for key in ("weights_sha256", "scaler_sha256"))
 
 
 def test_probe_paths_outside_processed(tmp_path, monkeypatch):
