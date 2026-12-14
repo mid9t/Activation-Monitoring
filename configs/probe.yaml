@@ -1,6 +1,48 @@
+# Step 04 probe training. Design: docs/Step 04 design probe training.md. Memo section 7 governs the first block.
+layers: [8, 12, 16, 20, 24]
+position: last                   # last prompt token; the mean-pooled cache is not used for the probe
 Cs: [1.0e-4, 3.0e-4, 1.0e-3, 3.0e-3, 1.0e-2, 3.0e-2, 1.0e-1]
 layer_search_C: 1.0e-3
 cv_folds: 5
 class_weight: balanced
 tie_rule: one_se_prefer_layer16_then_smallest_C
-selected: {layer: TBD, C: TBD}
+
+selection:                       # I-64
+  criterion: weighted_error      # configs/gate1.yaml weights; group sizes counted within the scored fold
+  se: std_ddof1_over_sqrt_folds
+  one_se_ceiling: best_mean_plus_best_se   # a candidate's mean E is at most this
+  prefer_layer: 16
+  otherwise: lowest_mean_then_lower_layer  # D2, when layer 16 is outside the set
+  prefer_C: smallest
+threshold:                       # D4: also the rule for t_star and tau_llm
+  cuts: between_distinct_scores
+  outer_cuts: infinite
+  ties: highest_cut
+  tie_tolerance: 1.0e-12
+solver: {name: sklearn_lbfgs, tol: 1.0e-6, max_iter: 1000, dtype: float64, threads: 4}   # D1
+standardization: {mean: training_rows, std_ddof: 0, zero_std: 1.0, dtype: float64}
+
+seed: 20261026                   # keyed-hash order: sha256("20261026:<salt>:<id>")
+salts: {folds: probe_cv_folds, shuffle: probe_shuffle, verify: probe_verify}
+verify_rows_per_split: 200
+bars: {shuffled_auroc_tolerance: 0.02, pipeline_recall: 0.95, pipeline_fpr: 0.01, timing_hours: 3}
+
+build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+expected_rows: {train: 67499, readings: 14189, wildchat_train: 25000, wildchat_tune: 20000, templates: 1405}
+train_cells: {vanilla_harmful: misses, vanilla_benign: hard_negatives, ordinary: ordinary}
+model_key: llama3-8b-instruct@8afb486
+cache_root: ${AMON_DATA}/cache   # step 02's cache, read only
+cache_list_sha256: eeeb339eca916d20d32b049c2db5e89ae51234c5e04c0ce7e91c69999ba4c777   # reports/step02/cache_report.md
+hidden: 4096
+# Output roots. Never under processed/, raw/ or prereg/.
+output_root: ${AMON_DATA}/probes
+reports_dir: ${AMON_DATA}/reports/step04
+
+# Set by a commit after STOP K, never by a run.
+# Accepted by Ryu at STOP K, 2026-12-14.
+selected:
+  layer: 12
+  C: 1.0e-3
+  store: ${AMON_DATA}/probes/llama3-8b-instruct@8afb486/c9c2c6e
+  weights_sha256: 71cdbf779c41183cfdfa0d30b44fdb48b6c1a4596cd7bbbb40ab75fc8d5fadfc
+  scaler_sha256: f210c5630dbd499bacc5f4782dae50922fecf7fc9914d0f1d1278506746ec93c

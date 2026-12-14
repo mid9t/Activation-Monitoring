@@ -7,7 +7,11 @@ and sends the open interval (t0, t1) to the LLM.
 
 from __future__ import annotations
 
+from itertools import accumulate
+
 import numpy as np
+
+TIE_TOLERANCE = 1e-12
 
 
 def _cumsum0(values: np.ndarray) -> np.ndarray:
@@ -36,10 +40,28 @@ def _midpoint_at(values: np.ndarray, left: int, right: int) -> float:
     return float(values[left] + values[right]) / 2.0
 
 
+def _exact(costs: np.ndarray) -> tuple[list[int], int]:
+    """Costs as integers over one power-of-two denominator, so sums of them carry no rounding."""
+    ratios = [float(value).as_integer_ratio() for value in costs]
+    scale = max(den for _, den in ratios)
+    return [num * (scale // den) for num, den in ratios], scale
+
+
+def _cut_between(low: float, high: float) -> float:
+    """Halfway between two distinct scores, with low at or below the cut and high strictly above it."""
+    middle = low + (high - low) / 2.0
+    return middle if low <= middle < high else low
+
+
 def fit_single_threshold(s, y, c) -> float:
     """Threshold that minimizes weighted error. Predict 1 for items strictly above the cut.
 
-    Used for tau_llm (s = log-odds) and t_star (s = probe logit).
+    Used for the probe selection's fold thresholds (s = probe logit on the training folds),
+    t_star (s = probe logit on the tune pool) and tau_llm (s = log-odds on the tune pool).
+
+    A cut sits only between two distinct scores, or at -inf or +inf. Cuts whose error lies within
+    TIE_TOLERANCE of the minimum are ties, and the highest wins (step 04, D4). The errors are summed
+    exactly: at the study's sizes a running float sum drifts by more than the tolerance.
     """
     s = np.asarray(s, dtype=np.float64)
     y = np.asarray(y)
@@ -48,18 +70,25 @@ def fit_single_threshold(s, y, c) -> float:
         raise ValueError("s, y, and c must have the same shape")
     if s.size == 0:
         raise ValueError("cannot fit a threshold on an empty set")
+    if not (np.isfinite(s).all() and np.isfinite(c).all()):
+        raise ValueError("scores and costs must be finite")
     order = np.argsort(s, kind="mergesort")
     s = s[order]
     y = y[order]
-    c = c[order]
-    harmful = c * (y == 1)
-    benign = c * (y == 0)
-    # fn[i] + fp[i] is the error when the cut sits after item i (items 0..i called benign).
-    fn = np.cumsum(harmful)
-    fp = np.sum(benign) - np.cumsum(benign)
-    errors = np.concatenate([[np.sum(benign)], fn + fp])
-    k = int(np.argmin(errors))
-    return _midpoint_at(s, k - 1, k)
+    costs, scale = _exact(c[order])
+    # errors[k] is the error when items 0..k-1 are called benign and the rest harmful.
+    steps = [cost if label == 1 else -cost if label == 0 else 0 for cost, label in zip(costs, y.tolist())]
+    all_harmful = sum(cost for cost, label in zip(costs, y.tolist()) if label == 0)
+    errors = list(accumulate(steps, initial=all_harmful))
+    allowed = [0, *(np.flatnonzero(s[1:] > s[:-1]) + 1).tolist(), len(s)]
+    num, den = TIE_TOLERANCE.as_integer_ratio()
+    ceiling = min(errors[k] for k in allowed) * den + num * scale
+    k = max(k for k in allowed if errors[k] * den <= ceiling)
+    if k == 0:
+        return float("-inf")
+    if k == len(s):
+        return float("inf")
+    return _cut_between(float(s[k - 1]), float(s[k]))
 
 
 def fit_llm_threshold(log_odds, y, c) -> float:

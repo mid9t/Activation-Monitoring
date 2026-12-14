@@ -118,15 +118,37 @@ STEP03_GUARD_COLUMNS = frozenset(
 STEP03_POLICY_REVIEW_COLUMNS = frozenset({"item_id", "label", "log_odds", "cat_top"})
 POLICY_REVIEW = "step03_policy_review"
 
+# Step 04 trains the probe (design: Inputs and held-out reads). The cache's array names stand as column
+# names, so a call names exactly the arrays it opens. `group` is the error group, which follows the label:
+# step04_logits, the only purpose that opens held-out vectors, refuses it.
+_LAST_ARRAYS = frozenset(f"last_L{layer:02d}" for layer in (8, 12, 16, 20, 24))
+_TURN_ARRAYS = frozenset(f"turn_L{layer:02d}" for layer in (8, 12, 16, 20, 24))
+STEP04_FIT_COLUMNS = _LAST_ARRAYS | {
+    "item_id", "cell", "source", "label", "group", "group_id", "user_id", "status", "token_count"}
+STEP04_LOGITS_COLUMNS = _LAST_ARRAYS | _TURN_ARRAYS | {
+    "item_id", "reading_row", "ids_row", "turn", "n_turns", "kind", "long_context"}
+STEP04_TEMPLATE_SCAN_COLUMNS = frozenset({"item_id", "cell", "source", "messages"})
+
 PURPOSE_COLUMNS = {
     "step02_cache": STEP02_CACHE_COLUMNS,
     "step03_guard": STEP03_GUARD_COLUMNS,
     POLICY_REVIEW: STEP03_POLICY_REVIEW_COLUMNS,
+    "step04_fit": STEP04_FIT_COLUMNS,
+    "step04_logits": STEP04_LOGITS_COLUMNS,
+    "step04_template_scan": STEP04_TEMPLATE_SCAN_COLUMNS,
+}
+
+# Purposes that may read only the named splits.
+PURPOSE_SPLITS = {
+    POLICY_REVIEW: ("trainval",),
+    "step04_fit": ("train", "trainval", "tune", "pipeline"),
+    "step04_template_scan": ("train", "trainval", "tune"),
 }
 
 # These purposes keep their closed set on every split (diag_* and train-val included), and after
-# the Freeze too: step 03 has no use for a label or a probe score anywhere.
-CLOSED_PURPOSES = frozenset({"step03_guard", POLICY_REVIEW})
+# the Freeze too: step 03 has no use for a label or a probe score anywhere, and step 04 none for a
+# held-out label or any score.
+CLOSED_PURPOSES = frozenset({"step03_guard", POLICY_REVIEW, "step04_fit", "step04_logits", "step04_template_scan"})
 
 
 class GuardError(RuntimeError):
@@ -156,8 +178,9 @@ def guard_read(split: str, columns: list[str], purpose: str | None = None) -> No
     if purpose is not None and purpose not in PURPOSE_COLUMNS:
         raise GuardError(f"unknown read purpose {purpose!r}")
     if purpose in CLOSED_PURPOSES:
-        if purpose == POLICY_REVIEW and split != "trainval":
-            raise GuardError(f"{POLICY_REVIEW} reads trainval only, not {split!r}")
+        splits = PURPOSE_SPLITS.get(purpose)
+        if splits is not None and split not in splits:
+            raise GuardError(f"{purpose} reads {', '.join(splits)} only, not {split!r}")
         extra = [column for column in columns if column not in PURPOSE_COLUMNS[purpose]]
         if extra:
             raise GuardError(f"purpose {purpose!r} cannot read {extra} on split {split!r}")

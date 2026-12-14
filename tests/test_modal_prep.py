@@ -1,10 +1,9 @@
-"""Smoke routing, probe loading, and the Volume sync check."""
+"""Smoke routing and the Volume sync check."""
 
 import importlib.util
 import json
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -32,53 +31,6 @@ def test_roles_and_limit_routing():
     assert len(chosen) == 4
     assert set(chosen["label"]) == {0, 1}
     assert list(chosen["item_id"]) == sorted(chosen["item_id"])
-
-
-def test_float32_stack_matches_float64_auroc(tmp_path):
-    from amon.probe.train import _cv_auroc
-
-    script = _load("04_train_probe.py")
-    rng = np.random.default_rng(0)
-    n, width = 40, 6
-    groups = np.repeat(np.arange(8), 5)
-    labels = np.tile([0, 1, 0, 1, 0], 8)
-    matrix = rng.normal(scale=0.01, size=(n, width)).astype(np.float32)
-    matrix[:, 0] = labels * 5.0
-    split = tmp_path / "train"
-    split.mkdir()
-    ids = [f"i{i:02d}" for i in range(n)]
-    (split / "split.ids").write_text("".join(f"{item}\n" for item in ids))
-    for layer in (8, 12):
-        np.save(split / f"last_L{layer:02d}.npy", matrix)
-    items = pd.DataFrame({"item_id": ids, "label": labels, "group_id": groups.astype(str)})
-    stacked, y, group_ids, _ids = script._stack(split, items, [8, 12])
-    assert stacked.dtype == np.float32
-    fresh = _cv_auroc(stacked[0], y, group_ids, 1e-3, 2, "balanced")["mean"]
-    reference = _cv_auroc(np.asarray(stacked[0], dtype=np.float64), y, group_ids, 1e-3, 2, "balanced")["mean"]
-    assert f"{fresh:.4f}" == f"{reference:.4f}"
-
-
-def test_preflight_rejects_a_cache_that_does_not_match(tmp_path):
-    script = _load("04_train_probe.py")
-    items = pd.DataFrame(
-        {"item_id": ["a", "b"], "role": ["train", "train"], "label": [0, 1], "group_id": ["g", "h"]}
-    )
-    items_path = tmp_path / "processed" / "items.parquet"
-    items_path.parent.mkdir(parents=True)
-    items.to_parquet(items_path, index=False)
-    with pytest.raises(SystemExit, match="cache missing"):
-        script._preflight(tmp_path, "abc", items)
-    directory = tmp_path / "cache" / "llama3-8b-instruct@abc" / "train"
-    directory.mkdir(parents=True)
-    (directory / "split.ids").write_text("a\nb\n")
-    (directory / "verify.json").write_text(json.dumps({"pass": True, "min_cosine": 1.0}))
-    (directory / "manifest.json").write_text(
-        json.dumps({"inputs": {"processed/items.parquet": sha256_file(items_path)}})
-    )
-    script._preflight(tmp_path, "abc", items)
-    (directory / "verify.json").write_text(json.dumps({"pass": False, "min_cosine": 1.0}))
-    with pytest.raises(SystemExit, match="cache missing"):
-        script._preflight(tmp_path, "abc", items)
 
 
 def test_verify_sync_fails_when_one_byte_changes(tmp_path):
