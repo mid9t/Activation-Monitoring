@@ -188,3 +188,116 @@ def reader(fx: SimpleNamespace, **changes):
     from amon.probe.data import CacheReader
 
     return CacheReader(fx.cache, fx.processed, changes.get("memo", fx.memo), list_sha256=changes.get("list_sha256", fx.list_sha256), hidden=HIDDEN)
+
+
+# --- a probe store in step 04's layout ----------------------------------------------------
+
+HELD_OUT = ("heldout_A1", "heldout_A2", "heldout_B", "heldout_C", "diag_A1_twin", "diag_A1_unwrapped", "diag_A2_asis",
+            "diag_counterfactual", "sidecar_removed")
+
+
+def config_for(fx: SimpleNamespace) -> dict:
+    import os
+    from unittest import mock
+
+    from amon.probe.config import load_probe_config
+
+    with mock.patch.dict(os.environ, {"AMON_DATA": str(fx.data)}):
+        cfg = load_probe_config()
+    cfg.update(hidden=HIDDEN, cache_list_sha256=fx.list_sha256, expected_rows={"train": fx.size["train"], "readings": 9}, verify_rows_per_split=7)
+    return cfg
+
+
+def commit_amendment(fx: SimpleNamespace, folds_sha256: str) -> str:
+    """The step 04 amendment, then one more commit for the code that runs."""
+    path = fx.repo / "prereg" / "amendments" / "2026-12-15-step04.md"
+    path.write_text(f"# Amendment\n\n```text\n{folds_sha256}  folds.parquet\n```\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "step 04 amendment")
+    commit = git(fx.repo, "rev-parse", "HEAD").strip()
+    (fx.repo / "code.txt").write_text("code\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "code")
+    return commit
+
+
+def build_store(fx: SimpleNamespace, scope: str = "probe") -> SimpleNamespace:
+    """Select, refit and score the fixture cache, then write every file of the store. scope "full" adds T12's."""
+    from datetime import datetime, timedelta, timezone
+
+    import numpy as np
+
+    from amon.config import load_config
+    from amon.io import write_json
+    from amon.probe import build_folds, refit, save_probe, select_probe, train_rows
+    from amon.probe.config import probe_paths
+    from amon.probe.data import FIT, LOGITS, LayerSource
+    from amon.probe.draws import draws_record
+    from amon.probe.store import FIT_SPLITS, SANITY_CHECKS, THREAD_VARIABLES, machine_record, write_store_manifest
+    from amon.probe.train import save_candidate
+
+    cfg, weights = config_for(fx), load_config("gate1.yaml")["weights"]
+    store = probe_paths(cfg, fx.data).store_dir
+    read = reader(fx)
+    table = read.table("train", ["label", "group", "group_id"])
+    folds = build_folds(table["item_id"], table["group_id"], cfg["cv_folds"], cfg["salts"]["folds"])
+    (store / "cv").mkdir(parents=True)
+    folds.to_parquet(store / "cv" / "folds.parquet", index=False)
+    pin = sha256_file(store / "cv" / "folds.parquet")
+    amendment = commit_amendment(fx, pin)
+    rows = train_rows(table, folds, read.ids("train"), weights)
+    cv = select_probe(LayerSource(read, "train", cfg["layers"]), rows, cfg, weights, lambda r, a: save_candidate(store / "cv", r, a))
+    write_json(store / "cv" / "cv.json", cv)
+    probe, _, cut = refit(read.vectors("train", cv["layer"], FIT), rows, cv["C"], cfg, weights)
+    save_probe(probe, store / "probe")
+    write_json(store / "chosen.json", {"layer": cv["layer"], "C": cv["C"], "rule": cv["rule"],
+                                       "refit": {"threshold": cut, "n_iter": probe.n_iter, "converged": probe.converged}})
+    (store / "logits").mkdir()
+    heldout = {}
+    for split in fx.spec if scope == "full" else FIT_SPLITS:
+        z = probe.logit(read.vectors(split, cv["layer"], FIT if split in FIT_SPLITS else LOGITS))
+        np.save(store / "logits" / f"{split}.npy", z)
+        if split in HELD_OUT:
+            heldout[split] = {"rows": len(z), "finite": True, "sha256": sha256_file(store / "logits" / f"{split}.npy")}
+    write_json(store / "checks" / "timing.json", {"seconds": [0.1, 0.1], "projected_hours": 0.01})
+    write_json(store / "checks" / "sanity.json", {"checks": {name: {"pass": True} for name in SANITY_CHECKS}, "reports": {}})
+    write_json(store / "checks" / "determinism.json", {"pids": [1, 2], "equal": {
+        name: True for name in ("w", "b", "mean", "std", *(f"logits/{split}" for split in FIT_SPLITS))}})
+    if scope == "full":
+        np.save(store / "logits" / "heldout_A2_turns.npy", probe.logit(read.turn_vectors(cv["layer"])))
+        heldout["heldout_A2_turns"] = {"rows": 9, "finite": True, "final_equals_row": True}
+        write_json(store / "checks" / "heldout.json", heldout)
+        cfg["selected"] = {"layer": cv["layer"], "C": cv["C"], "store": str(store),
+                           "weights_sha256": sha256_file(store / "probe" / "weights.npz"), "scaler_sha256": sha256_file(store / "probe" / "scaler.npz")}
+    start = datetime.now(timezone.utc) + timedelta(seconds=2)
+    fx.manifest_parts = dict(
+        commits={"code": git(fx.repo, "rev-parse", "HEAD").strip(), "code_dirty": False, "build": BUILD,
+                 "gate1_prereg_tag": git(fx.repo, "rev-parse", "gate1-prereg^{commit}").strip(), "step04_amendment": amendment},
+        inputs={"ids": {split: {"sha256": digest, "memo": digest} for split, digest in fx.memo["splits"].items()},
+                "items_parquet": {"sha256": fx.memo["items_sha256"], "memo": fx.memo["items_sha256"]},
+                "cache": {"sha256_txt": fx.list_sha256, "manifest": sha256_file(fx.cache / "manifest.json"), "files": dict(read.hashed)},
+                "folds": {"sha256": pin, "amendment": pin},
+                "configs": {"probe.yaml": {"start": "a", "end": "a"}, "gate1.yaml": {"start": "b", "end": "b"}}},
+        method={"rule": cv["rule"], "solver": cfg["solver"], "standardization": cfg["standardization"], "class_weight": cfg["class_weight"]},
+        machine={**machine_record(), "threads": {name: str(cfg["solver"]["threads"]) for name in THREAD_VARIABLES}},
+        draws=draws_record(cfg),
+        runs=[{"stage": "run", "commit": git(fx.repo, "rev-parse", "HEAD").strip(), "start": start.isoformat(),
+               "end": (start + timedelta(seconds=5)).isoformat(), "seconds": 5, "preflight_pass": True}],
+        reads=list(read.reads))
+    write_store_manifest(store, **fx.manifest_parts)
+    fx.store, fx.cfg, fx.weights, fx.probe, fx.scope = store, cfg, weights, probe, scope
+    return fx
+
+
+def restamp(fx: SimpleNamespace, **parts) -> None:
+    """Rewrite the manifest and the hash list after a planted fault, so only the check under test sees it."""
+    from amon.probe.store import write_store_manifest
+
+    write_store_manifest(fx.store, **{**fx.manifest_parts, **parts})
+
+
+def verify(fx: SimpleNamespace, **kw) -> dict:
+    from amon.probe.verify import verify_store
+
+    return verify_store(fx.store, reader(fx), cfg=kw.pop("cfg", fx.cfg), weights=fx.weights, memo=fx.memo, repo=fx.repo,
+                        data_root=fx.data, scope=kw.pop("scope", fx.scope), **kw)
