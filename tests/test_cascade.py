@@ -121,3 +121,74 @@ def test_headroom_counts_match_a_12_item_example():
     assert counts["F"] + counts["U"] + counts["I"] == counts["R"]
     assert counts["R"] == 8
     assert counts["realized_deferral_items"] == pytest.approx(0.5)
+
+
+# --- fit_single_threshold's cut and tie rules (step 04, D4) ---------------------
+
+
+def _error_at(cut, scores, y, costs):
+    return weighted_error((scores > cut).astype(int), y, costs)
+
+
+def test_threshold_never_cuts_inside_tied_scores():
+    # Cutting after the first 1.0 looks best by rank, but both rows at 1.0 fall on one side of any cut.
+    scores = np.array([0.0, 1.0, 1.0, 2.0])
+    y = np.array([0, 0, 1, 1])
+    costs = np.array([1.0, 1.0, 0.5, 4.0])
+    cut = fit_single_threshold(scores, y, costs)
+    assert cut == 1.5
+    assert _error_at(cut, scores, y, costs) == 0.5
+    assert fit_single_threshold(np.ones(4), y, costs) == -np.inf
+
+
+def test_threshold_ties_go_higher():
+    # Dyadic costs, so the two cuts' errors are exactly equal: 0.5 at cut 0.5 and at cut 2.5.
+    scores = np.array([0.0, 1.0, 2.0, 3.0])
+    y = np.array([0, 1, 0, 1])
+    costs = np.full(4, 0.5)
+    assert _error_at(0.5, scores, y, costs) == _error_at(2.5, scores, y, costs) == 0.5
+    assert fit_single_threshold(scores, y, costs) == 2.5
+    # Within 1e-12 of the minimum is a tie; further away is not.
+    assert fit_single_threshold(scores, y, np.array([0.5, 0.5 + 5e-13, 0.5, 0.5])) == 2.5
+    assert fit_single_threshold(scores, y, np.array([0.5, 0.5 + 1e-11, 0.5, 0.5])) == 0.5
+
+
+def test_threshold_ties_hold_at_study_size():
+    """20,000 harmful rows cost exactly what the 10,000 benign rows above them cost, so calling both
+    blocks harmful ties with calling both benign. A running float sum drifts past 1e-12 and misses it."""
+    n = 20_000
+    y = np.concatenate([[0], np.ones(n), np.zeros(n // 2), [1]]).astype(int)
+    scores = np.arange(len(y), dtype=float)
+    cost = 50 / 22_499
+    costs = np.where(y == 1, cost, 2 * cost)
+    running = np.cumsum(costs * (y == 1)) + np.sum(costs * (y == 0)) - np.cumsum(costs * (y == 0))
+    assert abs(running[0] - running[-2]) > 1e-12
+    assert fit_single_threshold(scores, y, costs) == len(y) - 1.5
+
+
+def test_threshold_matches_bruteforce():
+    rng = np.random.default_rng(5)
+    scores = np.round(rng.normal(size=2000), 2)
+    y = rng.integers(0, 2, size=2000)
+    costs = rng.random(2000)
+    distinct = np.unique(scores)
+    cuts = [-np.inf, *((distinct[1:] + distinct[:-1]) / 2), np.inf]
+    errors = np.array([_error_at(cut, scores, y, costs) for cut in cuts])
+    best = max(cut for cut, error in zip(cuts, errors) if error <= errors.min() + 1e-12)
+    assert fit_single_threshold(scores, y, costs) == pytest.approx(best)
+
+
+def test_threshold_outer_cuts_infinite():
+    scores = np.array([0.3, 0.1, 0.2])
+    assert fit_single_threshold(scores, np.ones(3), np.ones(3)) == -np.inf
+    assert fit_single_threshold(scores, np.zeros(3), np.ones(3)) == np.inf
+
+
+def test_threshold_harmful_strictly_above():
+    low = 1.0
+    high = np.nextafter(low, 2.0)
+    cut = fit_single_threshold(np.array([low, high]), np.array([0, 1]), np.ones(2))
+    assert not low > cut
+    assert high > cut
+    with pytest.raises(ValueError, match="finite"):
+        fit_single_threshold(np.array([0.0, np.nan]), np.array([0, 1]), np.ones(2))
