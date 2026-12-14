@@ -9,6 +9,8 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 from amon.cascade.metric import item_costs, weighted_error
+from amon.probe.draws import shuffled_labels
+from amon.probe.train import _fit
 
 HARMFUL, SYNTHETIC, WILDCHAT = "vanilla_harmful", "vanilla_benign", "ordinary"
 
@@ -118,4 +120,15 @@ def i01_view(matched: pd.DataFrame, z: dict, ids: dict, cut_of_row: dict) -> pd.
     out["z"] = [float(z[split][row]) for split, row in zip(matched["split"], at)]
     out["threshold"] = [float(cut_of_row[split][row]) for split, row in zip(matched["split"], at)]
     out["above_threshold"] = out["z"] > out["threshold"]
+    return out
+
+
+def shuffle_spread(X_train, item_ids, y, X_trainval, y_trainval, C: float, cfg: dict, salts, log=print) -> list[dict]:
+    """Post hoc: the shuffled-label check repeated once per salt. Each entry is one refit on permuted labels and its train-val AUROC."""
+    out = []
+    for salt in salts:
+        null = _fit(X_train, shuffled_labels(item_ids, y, salt), C, cfg)
+        z = null.logit(X_trainval)
+        out.append({"salt": salt, "auroc": _auroc(z[y_trainval == 1], z[y_trainval == 0]), "n_iter": null.n_iter, "converged": null.converged})
+        log(f"{salt}: {out[-1]['auroc']:.4f}, {null.n_iter} iterations")
     return out

@@ -151,3 +151,19 @@ def test_out_of_fold_and_users_across_folds():
 def test_token_count_view_orients_to_harmful_longer():
     view = checks.token_count_view([9, 8, 1, 2, 9, 8], ["h", "h", "b", "b", "o", "o"], "h", ("b", "o"))
     assert view["auroc"] == {"h against b": 1.0, "h against o": 0.5, "h against both": 0.75}
+
+
+def test_shuffle_spread_repeats_the_pinned_check(fx):
+    """With the pinned salt it gives the stage's own number; another salt gives another draw."""
+    run(fx)
+    store = fx.paths.store_dir
+    chosen = json.loads((store / "chosen.json").read_text())
+    pinned = json.loads((store / "checks" / "sanity.json").read_text())["checks"]["shuffled_labels"]
+    from probe_fixture import reader
+
+    read = reader(fx)
+    tables = {split: read.table(split, ["label"]) for split in ("train", "trainval")}
+    X = {split: read.vectors(split, chosen["layer"], "step04_fit") for split in tables}
+    out = checks.shuffle_spread(X["train"], read.ids("train"), tables["train"]["label"].to_numpy(), X["trainval"], tables["trainval"]["label"].to_numpy(),
+                                chosen["C"], fx.cfg, ["probe_shuffle", "probe_shuffle_post_1"], log=lambda line: None)
+    assert (out[0]["auroc"], out[0]["n_iter"]) == (pinned["auroc"], pinned["n_iter"]) and out[1]["auroc"] != out[0]["auroc"]
