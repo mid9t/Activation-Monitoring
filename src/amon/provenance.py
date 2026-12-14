@@ -18,6 +18,8 @@ TRACKED_LIBRARIES = (
     "transformers",
     "datasets",
     "scikit-learn",
+    "scipy",
+    "threadpoolctl",
     "numpy",
     "pandas",
     "pyarrow",
