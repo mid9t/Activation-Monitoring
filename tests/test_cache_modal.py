@@ -225,6 +225,11 @@ def test_root_modal_app_cache_role_is_retired():
     assert "src/amon/cache/modal_app.py" in ast.unparse(func.body[0])
 
 
+def test_root_modal_app_has_no_probe_step():
+    source = (ROOT / "modal_app.py").read_text()
+    assert "train_probe" not in source and '"probe"' not in source
+
+
 def test_root_modal_app_cache_step_refuses_before_any_container():
     tree = ast.parse((ROOT / "modal_app.py").read_text())
     main = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "main")

@@ -1,4 +1,4 @@
-"""Run stages 02–04 on Modal. The Mac builds data, launches runs, and freezes choices."""
+"""Run Modal stages. The Mac builds data, trains the probe, launches runs, and freezes choices."""
 
 from __future__ import annotations
 
@@ -136,11 +136,6 @@ def guard_roles(roles: str, commit: str, limit: int = 0):
     )
 
 
-@app.function(**CPU_KW, cpu=16, memory=65536)
-def train_probe(commit: str):
-    _run("04_train_probe.py", "--no-fill", commit=commit)
-
-
 def _clean_commit() -> str:
     status = subprocess.run(["git", "status", "--porcelain"], capture_output=True, text=True)
     if status.stdout.strip():
@@ -172,7 +167,5 @@ def main(step: str, limit: int = 0, roles: str = ""):
             "retired: step 03 runs only on H100! through src/amon/llm/modal_app.py; "
             f"--step {step} starts no container"
         )
-    elif step == "probe":
-        train_probe.remote(commit)
     else:
         raise SystemExit(f"unknown step {step}")

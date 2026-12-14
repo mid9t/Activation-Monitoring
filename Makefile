@@ -17,7 +17,7 @@ llm:
 	$(PY) scripts/03_score_llamaguard.py
 
 probe:
-	$(PY) scripts/04_train_probe.py
+	VECLIB_MAXIMUM_THREADS=4 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4 $(PY) scripts/04_train_probe.py run
 
 thresholds:
 	$(PY) scripts/05_fit_thresholds.py

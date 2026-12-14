@@ -81,6 +81,28 @@ def test_logit_is_the_same_bits_in_any_batch():
     assert np.allclose(whole, (X.astype(np.float64) - probe.mean) / probe.std @ probe.w + probe.b)
 
 
+def test_fold_thresholds_and_stored_logits_share_the_row_wise_z(monkeypatch):
+    """The z each fold's threshold is fit on is Probe.logit's, the same bits as scoring one row at a time."""
+    import amon.probe.train as train
+
+    rng = np.random.default_rng(12)
+    groups = np.repeat(["misses", "hard_negatives", "ordinary"], 60)
+    X = rng.normal(size=(180, 40)).astype(np.float16)
+    X[groups == "misses", 0] += 2
+    rows = train.TrainRows(tuple(map(str, range(180))), (groups == "misses").astype(np.int64), groups, np.tile([1, 2, 3, 4, 5], 36))
+    cfg = {"class_weight": "balanced", "solver": {"tol": 1e-6, "max_iter": 1000}}
+    weights = {"misses": 5, "hard_negatives": 2, "ordinary": 50}
+    seen, real = [], train.fit_single_threshold
+    monkeypatch.setattr(train, "fit_single_threshold", lambda z, y, c: (seen.append(z.copy()), real(z, y, c))[1])
+    _, arrays = train.cv_candidate(X, rows, 8, 1e-2, cfg, weights)
+    probe, z, _ = train.refit(X, rows, 1e-2, cfg, weights)
+    for k in range(5):
+        fold = train.Probe(arrays["w"][k], float(arrays["b"][k]), arrays["mean"][k], arrays["std"][k])
+        alone = np.array([fold.logit(X[i : i + 1])[0] for i in range(180)])
+        assert np.array_equal(alone, arrays["z"][k]) and np.array_equal(alone[rows.folds != k + 1], seen[k])
+    assert np.array_equal(z, seen[5]) and np.array_equal(z, [probe.logit(X[i : i + 1])[0] for i in range(180)])
+
+
 def test_select_by_weighted_error_not_auroc():
     _, _, rows = make_rows()
     chosen = select_probe(two_layers(rows), rows, config(), WEIGHTS)
