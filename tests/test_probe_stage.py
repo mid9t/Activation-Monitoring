@@ -16,7 +16,7 @@ from amon.probe.preflight import run_preflight
 from amon.probe.store import THREAD_VARIABLES
 from amon.probe.train import TrainRows
 from amon.provenance import sha256_file
-from probe_fixture import HELD_OUT, build, build_cache, commit_amendment, config_for
+from probe_fixture import HELD_OUT, build, build_cache, commit_amendment, config_for, git
 
 WEIGHTS = {"misses": 5, "hard_negatives": 2, "ordinary": 50}
 
@@ -91,6 +91,38 @@ def test_stage_writes_no_config(fx):
     before = {p.name: sha256_file(p) for p in Path(configs_dir()).glob("*.yaml")}
     run(fx)
     assert {p.name: sha256_file(p) for p in Path(configs_dir()).glob("*.yaml")} == before
+
+
+def test_manifest_names_the_commit_the_run_started_from(fx, monkeypatch):
+    started = git(fx.repo, "rev-parse", "HEAD").strip()
+    real = stage.refit_and_score
+
+    def land(name):
+        (fx.repo / name).parent.mkdir(exist_ok=True)
+        (fx.repo / name).write_text("x\n")
+        git(fx.repo, "add", "-A")
+        git(fx.repo, "commit", "-q", "-m", "lands mid-run")
+
+    monkeypatch.setattr(stage, "refit_and_score", lambda *a: (land("notes.txt"), real(*a))[1])
+    assert run(fx)["pass"]
+    assert json.loads((fx.paths.store_dir / "manifest.json").read_text())["commits"]["code"] == started
+    stage.check_code_unchanged(fx.repo, started)
+    land("src/new.py")
+    with pytest.raises(stage.StageError, match="changed since the run started"):
+        stage.check_code_unchanged(fx.repo, started)
+
+
+def test_group_makeup_counts_users_and_clusters():
+    view = checks.group_makeup(["u1", "u1", "u1", "u2"], ["7", "8", "9", "9"])
+    assert view["rows"] == 4 and view["clusters_shared_by_users"] == 1
+    assert view["users"] == {"count": 2, "with_one_row": 1, "median_rows": 2.0, "largest_rows": 3, "rows_in_the_five_largest": 4}
+    assert view["clusters"]["count"] == 3 and "u1" not in json.dumps(view)
+
+
+def test_i01_view_aligns_by_id():
+    matched = pd.DataFrame({"item_id": ["b", "x"], "split": ["train", "tune"]})
+    out = checks.i01_view(matched, {"train": [1.0, 2.0], "tune": [-3.0]}, {"train": ["a", "b"], "tune": ["x"]}, {"train": [0.0, 2.5], "tune": [0.0]})
+    assert out["z"].tolist() == [2.0, -3.0] and out["threshold"].tolist() == [2.5, 0.0] and out["above_threshold"].tolist() == [False, False]
 
 
 def test_fpr_threshold_is_the_next_highest_score():

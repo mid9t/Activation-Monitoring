@@ -148,8 +148,8 @@ def _pipeline(reader: CacheReader, layer: int, C: float, cfg: dict) -> dict:
 
 def sanity(reader: CacheReader, rows: TrainRows, train: pd.DataFrame, folds: pd.DataFrame, cv: dict, cfg: dict, weights: dict, own: Path, facts: dict,
            determinism: dict, store: Path) -> dict:
-    """The five checks that fail the step, and the reports that decide nothing. The I-01 matches' z are left
-    out: the step 04 amendment (section 4) reports them after the freeze."""
+    """The five checks that fail the step, and the reports that decide nothing. The I-01 matches' z
+    come from the stored files, after the probe is frozen: scripts/04d_stop_k_tables.py."""
     layer, C = int(cv["layer"]), float(cv["C"])
     trainval = reader.table("trainval", ["label", "group", "cell"])
     y, z = trainval["label"].to_numpy(), np.load(own / "logits" / "trainval.npy")
@@ -192,6 +192,12 @@ def sanity(reader: CacheReader, rows: TrainRows, train: pd.DataFrame, folds: pd.
     return {"checks": outcome, "reports": reports}
 
 
+def check_code_unchanged(repo: Path, commit: str) -> None:
+    """The twin loads the code from disk, so it must still be the code the run started from. Commits elsewhere may land."""
+    if _git(["diff", "--quiet", commit, "--", "src", "scripts", "configs"], repo).returncode != 0:
+        raise StageError(f"src, scripts or configs changed since the run started at {commit}")
+
+
 def _hashes() -> dict[str, str]:
     return {name: sha256_file(configs_dir() / name) for name in CONFIGS}
 
@@ -203,8 +209,9 @@ def run_stage(*, repo: Path, paths: ProbePaths, cfg: dict, weights: dict, state:
     present = sorted(p.relative_to(store).as_posix() for p in store.rglob("*") if p.is_file()) if store.is_dir() else []
     if [name for name in present if name != "cv/folds.parquet"]:
         raise StageError(f"{store} already holds {len(present)} files; a run never overwrites a store")
-    configs = _hashes()
-    preflight = run_preflight(repo=repo, paths=paths, cfg=cfg, stage="run", state=state, log=log)
+    configs, git = _hashes(), state or git_state(repo)  # the commit the run starts from, whatever lands later
+    preflight = run_preflight(repo=repo, paths=paths, cfg=cfg, stage="run", state=git, log=log)
+    amendment = step04_amendment(repo)
     memo = memo_hashes(tagged_file(MEMO_PATH, repo))
     spec = {"cfg": cfg, "weights": weights, "memo": memo, "cache_dir": str(paths.cache_dir), "processed": str(paths.data_root / "processed"), "folds": str(paths.folds)}
     reader = open_reader(spec)
@@ -239,6 +246,7 @@ def run_stage(*, repo: Path, paths: ProbePaths, cfg: dict, weights: dict, state:
         write_json(store / "chosen.json", {"layer": cv["layer"], "C": cv["C"], "rule": cv["rule"],
                                            "refit": {key: facts[key] for key in ("threshold", "n_iter", "converged")}})
         lap("refit")
+        check_code_unchanged(repo, git["commit"])
         determinism = compare_twin(own, run_twin(spec, Path(scratch) / "twin"))
         write_json(store / "checks" / "determinism.json", determinism)
         lap("twin")
@@ -253,7 +261,6 @@ def run_stage(*, repo: Path, paths: ProbePaths, cfg: dict, weights: dict, state:
         (store / "logits").mkdir()
         for split in FIT_SPLITS:
             (store / "logits" / f"{split}.npy").write_bytes((own / "logits" / f"{split}.npy").read_bytes())
-    amendment, git = step04_amendment(repo), state or git_state(repo)
     ended = _hashes()
     folds_sha = sha256_file(paths.folds)
     write_store_manifest(

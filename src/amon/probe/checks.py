@@ -94,3 +94,28 @@ def users_across_folds(users, folds) -> dict:
     per_user = frame.groupby("user")["fold"].nunique()
     return {"users": int(len(per_user)), "users_in_more_than_one_fold": int((per_user > 1).sum()),
             "rows_of_those_users": int(frame["user"].isin(per_user.index[per_user > 1]).sum())}
+
+
+def group_makeup(users, clusters) -> dict:
+    """A group's rows as counts of WildChat users and near-duplicate clusters. No id and no text."""
+    def spread(values) -> dict:
+        sizes = pd.Series(list(values)).astype(str).value_counts()
+        return {"count": int(len(sizes)), "with_one_row": int((sizes == 1).sum()), "median_rows": float(sizes.median()), "largest_rows": int(sizes.iloc[0]),
+                "rows_in_the_five_largest": int(sizes.iloc[:5].sum())}
+
+    frame = pd.DataFrame({"user": list(users), "cluster": list(clusters)}).astype(str)
+    if (frame == "").any().any():
+        raise ValueError("a row has no user or no cluster")
+    return {"rows": len(frame), "users": spread(frame["user"]), "clusters": spread(frame["cluster"]),
+            "clusters_shared_by_users": int((frame.groupby("cluster")["user"].nunique() > 1).sum())}
+
+
+def i01_view(matched: pd.DataFrame, z: dict, ids: dict, cut_of_row: dict) -> pd.DataFrame:
+    """z of each matched row, the threshold that applies to it, and whether it is above. `matched` holds item_id and split."""
+    where = {split: {item: row for row, item in enumerate(ids[split])} for split in ids}
+    at = [where[split][item] for split, item in zip(matched["split"], matched["item_id"])]
+    out = matched.copy()
+    out["z"] = [float(z[split][row]) for split, row in zip(matched["split"], at)]
+    out["threshold"] = [float(cut_of_row[split][row]) for split, row in zip(matched["split"], at)]
+    out["above_threshold"] = out["z"] > out["threshold"]
+    return out
