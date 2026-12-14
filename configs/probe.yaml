@@ -28,7 +28,7 @@ verify_rows_per_split: 200
 bars: {shuffled_auroc_tolerance: 0.02, pipeline_recall: 0.95, pipeline_fpr: 0.01, timing_hours: 3}
 
 build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
-expected_rows: {train: 67499, readings: 14189}
+expected_rows: {train: 67499, readings: 14189, wildchat_train: 25000, wildchat_tune: 20000, templates: 1405}
 train_cells: {vanilla_harmful: misses, vanilla_benign: hard_negatives, ordinary: ordinary}
 model_key: llama3-8b-instruct@8afb486
 cache_root: ${AMON_DATA}/cache   # step 02's cache, read only
