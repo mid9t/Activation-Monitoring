@@ -119,3 +119,72 @@ def build(tmp: Path) -> SimpleNamespace:
     git(repo, "commit", "-q", "-m", "memo")
     git(repo, "tag", "gate1-prereg")
     return SimpleNamespace(data=data, processed=processed, repo=repo, spec=BUILD_SPEC, size=size)
+
+
+# --- step 02's cache, in its layout -----------------------------------------------------
+
+LAYERS = (8, 12, 16, 20, 24)
+HIDDEN = 12
+VERIFY_CHECKS = ("inputs", "shapes", "values", "positions", "agreement", "prefixes", "hooks", "one_machine_type", "determinism",
+                 "manifest", "transfer", "no_scoring")
+CENTRE = {"misses": 1.6, "hard_negatives": -0.4, "ordinary": -3.0}
+
+
+def write_hash_list(cache: Path) -> str:
+    """Rewrite sha256.txt over the cache as step 02 does, and return the list's own hash."""
+    names = sorted(p.relative_to(cache).as_posix() for p in cache.rglob("*") if p.is_file())
+    names = [name for name in names if name not in ("sha256.txt", "verify/report.json")]
+    (cache / "sha256.txt").write_text("".join(f"{sha256_file(cache / name)}  {name}\n" for name in names))
+    return sha256_file(cache / "sha256.txt")
+
+
+def build_cache(fx: SimpleNamespace) -> SimpleNamespace:
+    """float16 last-token vectors for all 13 splits and heldout_A2's readings. Column 0 carries the signal."""
+    import numpy as np
+
+    from amon.cache.config import memo_hashes
+
+    rng = np.random.default_rng(11)
+    cache = fx.data / "cache" / "llama3-8b-instruct@8afb486" / "c9c2c6e"
+    items = pd.read_parquet(fx.processed / "items.parquet").set_index("item_id")
+    for split in fx.spec:
+        folder = cache / split
+        folder.mkdir(parents=True)
+        ids = (fx.processed / "splits" / f"{split}.ids").read_text().split()
+        groups = items.loc[ids, "group"]
+        pd.DataFrame({"item_id": ids, "token_count": rng.integers(10, 60, size=len(ids))}).to_parquet(folder / "meta.parquet", index=False)
+        vectors = {}
+        for layer in LAYERS:
+            matrix = rng.normal(size=(len(ids), HIDDEN))
+            matrix[:, 0] += [CENTRE[group] for group in groups]
+            vectors[layer] = matrix.astype(np.float16)
+            np.save(folder / f"last_L{layer:02d}.npy", vectors[layer])
+        if split == "heldout_A2":
+            turns = [(row, turn, 3) for row in range(3) for turn in range(3)]
+            (folder / "turns").mkdir()
+            pd.DataFrame({
+                "reading_row": range(len(turns)), "item_id": [ids[row] for row, _, _ in turns], "ids_row": [row for row, _, _ in turns],
+                "turn": [turn for _, turn, _ in turns], "n_turns": [n for _, _, n in turns], "position": 5, "prefix_len": 6,
+                "kind": ["final" if turn == n - 1 else "within_request" for _, turn, n in turns], "long_context": False,
+            }).to_parquet(folder / "turns" / "turns.parquet", index=False)
+            for layer in LAYERS:
+                readings = rng.normal(size=(len(turns), HIDDEN)).astype(np.float16)
+                for index, (row, turn, n) in enumerate(turns):
+                    if turn == n - 1:
+                        readings[index] = vectors[layer][row]
+                np.save(folder / "turns" / f"turn_L{layer:02d}.npy", readings)
+    memo = memo_hashes((fx.repo / MEMO).read_text())
+    (cache / "manifest.json").write_text(json.dumps({"inputs": {
+        "ids": {split: {"sha256": digest, "memo": digest} for split, digest in memo["splits"].items()},
+        "items_parquet": {"sha256": memo["items_sha256"], "memo": memo["items_sha256"]}}}))
+    (cache / "verify").mkdir()
+    (cache / "verify" / "report.json").write_text(json.dumps(
+        {"pass": True, "checks": [{"check": name, "name": name, "pass": True, "problems": []} for name in VERIFY_CHECKS]}))
+    fx.cache, fx.memo, fx.list_sha256 = cache, memo, write_hash_list(cache)
+    return fx
+
+
+def reader(fx: SimpleNamespace, **changes):
+    from amon.probe.data import CacheReader
+
+    return CacheReader(fx.cache, fx.processed, changes.get("memo", fx.memo), list_sha256=changes.get("list_sha256", fx.list_sha256), hidden=HIDDEN)

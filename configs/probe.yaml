@@ -21,7 +21,6 @@ threshold:                       # D4: also the rule for t_star and tau_llm
   tie_tolerance: 1.0e-12
 solver: {name: sklearn_lbfgs, tol: 1.0e-6, max_iter: 1000, dtype: float64, threads: 4}   # D1
 standardization: {mean: training_rows, std_ddof: 0, zero_std: 1.0, dtype: float64}
-logit_block_rows: 10000
 
 seed: 20261026                   # keyed-hash order: sha256("20261026:<salt>:<id>")
 salts: {folds: probe_cv_folds, shuffle: probe_shuffle, verify: probe_verify}

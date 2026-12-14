@@ -16,11 +16,11 @@ import pandas as pd
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import GroupKFold
 
 from amon.cache.draws import keyed_order
 from amon.cascade.metric import item_costs, weighted_error
 from amon.cascade.thresholds import fit_single_threshold
+from amon.probe.data import float64_blocks
 from amon.splits import STUDY_SEED
 
 LOGIT_BLOCK = 10_000
@@ -46,14 +46,13 @@ class Probe:
         bits depend on how many rows go in: a row's z is the same bits in any batch."""
         X = np.asarray(X)
         std = np.where(self.std == 0, 1.0, self.std)
-        out = np.empty(len(X), dtype=np.float64)
-        for start in range(0, len(X), LOGIT_BLOCK):
-            block = np.array(X[start : start + LOGIT_BLOCK], dtype=np.float64, order="C")
+        parts = []
+        for block in float64_blocks(X, LOGIT_BLOCK):
             block -= self.mean
             block /= std
             block *= self.w
-            out[start : start + len(block)] = block.sum(axis=1) + float(self.b)
-        return out
+            parts.append(block.sum(axis=1) + float(self.b))
+        return np.concatenate(parts) if parts else np.empty(0)
 
 
 def _standardize(X: np.ndarray, mean: np.ndarray | None = None, std: np.ndarray | None = None):
@@ -297,25 +296,6 @@ def save_candidate(directory: Path, record: dict, arrays: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez(path, **arrays)
     return path
-
-
-def _cv_auroc(X, y, groups, C: float, n_folds: int, class_weight: str) -> dict:
-    groups = np.asarray(groups)
-    y = np.asarray(y)
-    n_groups = len(np.unique(groups))
-    folds = min(int(n_folds), n_groups)
-    if folds < 2:
-        raise ValueError("need at least two groups for grouped cross-validation")
-    splitter = GroupKFold(n_splits=folds)
-    scores = []
-    for train_index, val_index in splitter.split(np.zeros(len(y)), y, groups):
-        probe = fit_probe(X[train_index], y[train_index], C, class_weight=class_weight)
-        scores.append(_auroc(probe.logit(X[val_index]), y[val_index]))
-    values = np.asarray(scores, dtype=np.float64)
-    mean = float(np.nanmean(values))
-    std = float(np.nanstd(values, ddof=1)) if np.sum(~np.isnan(values)) > 1 else 0.0
-    se = std / np.sqrt(np.sum(~np.isnan(values)))
-    return {"mean": mean, "std": std, "se": float(se), "folds": [None if np.isnan(v) else float(v) for v in values]}
 
 
 def save_probe(probe: Probe, directory) -> None:
