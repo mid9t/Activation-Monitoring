@@ -6,6 +6,42 @@ The harness is the `amon` package. It trains a linear activation probe on Llama-
 
 The decision rules are pre-registered in [`prereg/gate1_memo.md`](prereg/gate1_memo.md). The October schedule and the compute plan that produced this harness are kept in [`docs/gate1_implementation_plan.md`](docs/gate1_implementation_plan.md).
 
+## Status, December 14, 2026
+
+The datasets are built and frozen, and the probe results are ready. Gate 1 has not run yet.
+
+| Stage | Status | Result |
+| --- | --- | --- |
+| Data (`01`) | Built and frozen; tagged `gate1-prereg` with the memo on December 9 | 262,690 rows in 13 split files: 249,935 study items plus 12,755 removed duplicates kept for checks. Build commit `c9c2c6e`; the split hashes are pinned in the memo |
+| Activations (`02`) | Cached and verified | 45.1 million tokens, plus 14,189 per-turn readings for multi-turn jailbreaks; 12 of 12 verification checks passed |
+| Llama Guard (`03`) | Scored and verified | Log-odds for every item and every user turn; both format gates passed in all 13 splits |
+| Probe (`04`) | Trained, frozen and verified | Layer 12, `C` = 1e-3; all five sanity checks passed |
+| Thresholds to Gate 1 decision (`05`–`09`) | Not run | |
+
+### Probe results
+
+The probe was chosen by grouped 5-fold cross-validation on train, scored by the same weighted error the gate uses. AUROC was 0.999 or higher for every candidate, so it was reported but not used.
+
+| Layer (at `C` = 1e-3) | Mean weighted error |
+| --- | --- |
+| 8 | 0.300 |
+| **12** | **0.220** (SE 0.014) |
+| 16 | 0.271 |
+| 20 | 0.363 |
+| 24 | 0.406 |
+
+Layer 12 was the only layer within one standard error of the best. At layer 12, four values of `C` fell within one standard error of the best, and the smallest, 1e-3, was kept. The chosen setting was then refit on all 67,499 train rows.
+
+| Sanity check | Bar | Result |
+| --- | --- | --- |
+| Shuffled labels, train-val AUROC | 0.50 ± 0.02 | 0.5175 |
+| Orientation, mean logit on train-val | harmful above benign | 6.80 against −6.83 |
+| Pipeline replication, recall at 1% FPR on Bailey et al.'s test split | at least 0.95 | 1.000 |
+| Token count alone, train-val AUROC | reported only | 0.379 |
+| Refit in a second process | bit-identical | bit-identical |
+
+Probe logits exist for all 13 splits. Held-out logits have not been summarized; only the Gate 1 stages read them, through `amon.guard`. Changes made after the tag are dated files in [`prereg/amendments/`](prereg/amendments/), and the design for each step is in [`docs/`](docs/).
+
 ## What DeepMind showed
 
 Kramár et al. monitor Gemini 2.5 Flash for cyber-offensive prompts. A small probe reads the model’s residual stream and classifies most requests on its own. Requests whose probe score falls between two thresholds go to a prompted Gemini classifier. Their cascade is
@@ -41,7 +77,7 @@ Held-out prompts are locked until that freeze. `amon.guard` refuses any read of 
 | --- | --- | --- |
 | Model | Gemini 2.5 Flash | Llama-3-8B-Instruct, revision pinned in `configs/models.yaml` |
 | Task | Cyber-offensive input monitoring | Harmful-request input monitoring, across hazard types |
-| Probe | Several architectures. The linear baseline mean-pools token activations at a middle layer. The probes they select are MultiMax and max-of-rolling-means attention. | L2 logistic regression on the last prompt token, at one layer chosen from {8, 12, 16, 20, 24}, with layer 16 preferred on a tie. The cache also stores the mean over prompt tokens. |
+| Probe | Several architectures. The linear baseline mean-pools token activations at a middle layer. The probes they select are MultiMax and max-of-rolling-means attention. | L2 logistic regression on the last prompt token, at one layer chosen from {8, 12, 16, 20, 24} by weighted error, with layer 16 preferred among the layers within one standard error of the best. Layer 12 was chosen. The cache also stores the mean over prompt tokens. |
 | Second stage | Prompted Gemini 2.5 Flash, Pro, or Flash-Lite, parsed as a hard label | Llama Guard 3 8B. The score is the log-odds of unsafe versus safe, then a threshold. |
 | Data | Internal Gemini traffic and expert-labeled cyber sets | Public sets only. See the table below. |
 | Shifts the result is about | Long context, multi-turn, existing jailbreaks, adaptive red teaming | (A) jailbreak templates and released jailbreaks, (B) benign prompts that sound harmful, (C) code and non-English chat |
@@ -52,7 +88,7 @@ Held-out prompts are locked until that freeze. `amon.guard` refuses any read of 
 
 Two consequences of those choices are worth stating on their own.
 
-The probe here is the linear probe from their Section 3.1.1, read at the last prompt token. Their MultiMax and attention probes answer a long-context question. Items longer than 2,048 tokens are dropped, so every prompt in this study stays short. Long context, multi-turn inputs, adaptive attacks, and output monitoring are the shifts their paper treats as production-relevant; the shifts here are jailbreaks, harmful-sounding benign prompts, and new ordinary traffic.
+The probe here is the linear probe from their Section 3.1.1, read at the last prompt token. Their MultiMax and attention probes answer a long-context question. Single-turn prompts are capped at 2,048 tokens. The 449 multi-turn released jailbreaks are kept up to 8,192 tokens, read after every user turn, and reported as their own slice outside the Gate 1 pool. Long context, multi-turn inputs, adaptive attacks, and output monitoring are the shifts their paper treats as production-relevant; the shifts here are jailbreaks, harmful-sounding benign prompts, and new ordinary traffic.
 
 The second stage returns a probability, so it receives the same kind of weighted-error threshold as the probe. Their prompted classifiers return a parsed label, and the cascade uses that label directly.
 
@@ -71,7 +107,7 @@ Every label comes from the source dataset. A blinded hand check of confident err
 | Held-out C | WildChat in languages and code styles held out of the tune slice | New ordinary traffic |
 | Pipeline | Bailey et al.’s harmful and benign instruction splits | A mixed-class check that no decision uses |
 
-Train and tune never share a source request. Near-duplicates across roles are removed with MinHash and with MiniLM embeddings. Ordinary WildChat rows that contain a jailbreak template are dropped before sampling, and a blinded audit of the remainder can exclude more. The build seed is `20261026`. About 228,000 items remain after the length drop.
+Train and tune never share a source request. Near-duplicates across roles are removed with MinHash and with MiniLM embeddings. Ordinary WildChat rows that contain a jailbreak template are dropped before sampling, and a blinded audit of the remainder can exclude more. The build seed is `20261026`. The frozen build holds 249,935 items, with no length drops.
 
 ## How a run proceeds
 
@@ -90,9 +126,9 @@ export AMON_DEVICE=cuda          # or mps
 | `00_check_access` | Confirms the gated model and dataset licenses |
 | `01_build_data` | One item table and the frozen split files |
 | `01b_ordinary_audit` | The ordinary-traffic exclusion audit |
-| `02_cache_activations` | Last-token and mean-pooled residual stream at layers 8, 12, 16, 20, and 24 |
+| `02_cache_activations` | Last-token and mean-pooled residual stream at layers 8, 12, 16, 20, and 24, plus a reading after every user turn of multi-turn items |
 | `03_score_llamaguard` | Log-odds for every item |
-| `04_train_probe` | The logistic probe. Layer and `C` are chosen by grouped cross-validation on train. |
+| `04_train_probe` | The logistic probe. Layer and `C` are chosen by grouped cross-validated weighted error on train. |
 | `05_fit_thresholds` | Llama Guard’s threshold, the 5% and 10% bands, and the probe-only threshold, all on the tune pool |
 | `06`–`09` | Headroom, the hand-check sample, and the Gate 1 decision |
 | `10_fit_signals` | Ensemble and density on train, train-val, and tune. Runs only after Gate 1 passes, and the guard still blocks held-out splits. |
