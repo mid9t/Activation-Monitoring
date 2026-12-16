@@ -33,10 +33,10 @@ BUILD_SPEC = {
     "diag_counterfactual": [("original", "diag_counterfactual", "ordinary", 0, 2), ("both", "diag_counterfactual", "ordinary", 0, 2)],
     "sidecar_removed": [("adversarial_benign", WJ, "hard_negatives", 0, 3), ("orbench", "orbench", "hard_negatives", 0, 2)],
 }
-SIDECAR_ROLES = {"adversarial_benign": "tune", "orbench": "heldout_B"}
+SIDECAR_ROLES = {"adversarial_benign": "tune", "adversarial_harmful": "tune", "orbench": "heldout_B"}
 
 
-def _rows(spec) -> list[dict]:
+def _rows(spec, extra=None) -> list[dict]:
     rows = []
     for split, cells in spec.items():
         for cell, source, group, label, n in cells:
@@ -47,7 +47,8 @@ def _rows(spec) -> list[dict]:
                 rows.append({"split": split, "item_id": item, "cell": cell, "source": source, "label": label, "group": group,
                              "role": SIDECAR_ROLES[cell] if sidecar else split, "status": "dedup_removed" if sidecar else "kept",
                              "group_id": f"g-{split}-{cell}-{i - 1 if i % 7 == 6 else i:03d}", "user_id": f"user-{i % 5}" if source == WC else "",
-                             "messages": json.dumps([{"role": "user", "content": f"{TEXT} {item}"}])})
+                             "messages": json.dumps([{"role": "user", "content": f"{TEXT} {item}"}]),
+                             **(extra(split, cell, i) if extra else {})})
     return rows
 
 
@@ -89,20 +90,23 @@ def memo_text(processed: Path, spec) -> str:
     )
 
 
-def build(tmp: Path) -> SimpleNamespace:
+def build(tmp: Path, spec: dict | None = None, extra=None, memo_extra: str = "") -> SimpleNamespace:
+    """The build. spec replaces BUILD_SPEC, extra(split, cell, i) adds columns to every row, and memo_extra adds
+    memo sections; left out, the output is step 04's."""
+    spec = spec or BUILD_SPEC
     data = tmp / "data"
     processed = data / "processed"
     (processed / "splits").mkdir(parents=True)
     (processed / "reports").mkdir()
-    rows = _rows(BUILD_SPEC)
+    rows = _rows(spec, extra)
     frame = pd.DataFrame(rows)
     for split, part in frame.groupby("split", sort=False):
         (processed / "splits" / f"{split}.ids").write_text("".join(f"{item}\n" for item in part["item_id"]))
     # Stored in another order than the .ids files, as items.parquet is.
     frame.drop(columns="split").iloc[::-1].to_parquet(processed / "items.parquet", index=False)
     (processed / "manifest.json").write_text(json.dumps({"git": {"commit": BUILD, "dirty": False, "error": None}}))
-    size = {split: sum(c[-1] for c in cells) for split, cells in BUILD_SPEC.items()}
-    cell = {(split, c[0]): c[-1] for split, cells in BUILD_SPEC.items() for c in cells}
+    size = {split: sum(c[-1] for c in cells) for split, cells in spec.items()}
+    cell = {(split, c[0]): c[-1] for split, cells in spec.items() for c in cells}
     accepted = {f"train/{c}": cell["train", c] + cell["trainval", c] for c in ("vanilla_harmful", "vanilla_benign", "ordinary")}
     accepted |= {"trainval": size["trainval"]} | {f"tune/{c}": cell["tune", c] for c in ("adversarial_harmful", "adversarial_benign", "ordinary")}
     accepted |= {"heldout_A1/templated": size["heldout_A1"], "heldout_A2": size["heldout_A2"],
@@ -113,12 +117,12 @@ def build(tmp: Path) -> SimpleNamespace:
 
     repo = tmp / "repo"
     (repo / "prereg" / "amendments").mkdir(parents=True)
-    (repo / MEMO).write_text(memo_text(processed, BUILD_SPEC))
+    (repo / MEMO).write_text(memo_text(processed, spec) + memo_extra)
     git(repo, "init", "-q")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "memo")
     git(repo, "tag", "gate1-prereg")
-    return SimpleNamespace(data=data, processed=processed, repo=repo, spec=BUILD_SPEC, size=size)
+    return SimpleNamespace(data=data, processed=processed, repo=repo, spec=spec, size=size)
 
 
 # --- step 02's cache, in its layout -----------------------------------------------------

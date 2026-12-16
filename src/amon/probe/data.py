@@ -151,16 +151,16 @@ class CacheReader:
         self._guard(split, [f"turn_{layer_name(layer)}"], LOGITS)
         return self._array(f"{split}/turns", "turn", layer, len(self.turns(split)))
 
-    def table(self, split: str, columns) -> pd.DataFrame:
-        """item_id and `columns` of items.parquet, one row per id in .ids order, under step04_fit."""
+    def table(self, split: str, columns, purpose: str = FIT) -> pd.DataFrame:
+        """item_id and `columns` of items.parquet, one row per id in .ids order, under step04_fit unless told."""
         columns = ["item_id", *(column for column in columns if column != "item_id")]
-        self._guard(split, columns, FIT)
+        self._guard(split, columns, purpose)
         ids = self.ids(split)
         return in_order(pd.read_parquet(self.processed / "items.parquet", columns=columns, filters=[("item_id", "in", ids)]), ids)
 
-    def token_counts(self, split: str) -> np.ndarray:
-        self._guard(split, ["item_id", "token_count"], FIT)
-        self.check_meta(split, FIT)
+    def token_counts(self, split: str, purpose: str = FIT) -> np.ndarray:
+        self._guard(split, ["item_id", "token_count"], purpose)
+        self.check_meta(split, purpose)
         return pd.read_parquet(self._file(f"{split}/meta.parquet"), columns=["token_count"])["token_count"].to_numpy(dtype=np.int64)
 
 
