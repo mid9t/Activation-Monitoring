@@ -134,6 +134,11 @@ store:
                      category, n_errors, share]
   never_written: [messages, user_id, group_id, text, prompt]
 
+# Rehearsal part 2's known facts on the tune pool (design: The rehearsal; step 05's handoff). The deferrals at 5%
+# and 10% are thresholds.yaml's budget.expected_k.
+rehearsal_facts:
+  deferred_above_t_star_5: 1
+
 # Set by a separate commit after Ryu approves rehearsal.json at STOP Q. Never by a run.
 rehearsal:
   sha256: TBD

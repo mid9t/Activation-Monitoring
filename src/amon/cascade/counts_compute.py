@@ -174,7 +174,9 @@ def deff(clustered, items) -> dict:
     with the reason. A value below 1 is kept and flagged (D17)."""
     clustered = np.asarray(clustered, dtype=np.float64)
     items = np.asarray(items, dtype=np.float64)
-    var_c, var_i = float(np.var(clustered)), float(np.var(items))
+    # Every resample equal is a variance of 0: np.var can leave a rounding residue of 1e-34 on equal values.
+    var_c = 0.0 if np.all(clustered == clustered[0]) else float(np.var(clustered))
+    var_i = 0.0 if np.all(items == items[0]) else float(np.var(items))
     if var_c == 0 or var_i == 0:
         which = "clustered" if var_c == 0 else "item"
         return {"deff": 1.0, "var_clustered": var_c, "var_items": var_i, "below_one": False,

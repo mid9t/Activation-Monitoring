@@ -64,6 +64,10 @@ def test_deff_is_one_when_a_variance_is_zero():
     assert payload["deff"] == 1.0 and "variance is 0" in payload["deff_detail"]["zero_variance"]
     assert deff([2.0, 2.0], [1.0, 3.0])["deff"] == 1.0 and "clustered" in deff([2.0, 2.0], [1.0, 3.0])["zero_variance"]
     assert deff([1.0, 3.0], [2.0, 2.0])["deff"] == 1.0 and "item" in deff([1.0, 3.0], [2.0, 2.0])["zero_variance"]
+    same = np.full(2000, 2000 / 20877)            # equal F / N in every resample: np.var leaves a residue here
+    assert np.var(same) != 0
+    result = deff(same, np.linspace(0.09, 0.10, 2000))
+    assert result["deff"] == 1.0 and result["var_clustered"] == 0.0 and "clustered" in result["zero_variance"]
 
 
 def test_m_uses_f_and_d():

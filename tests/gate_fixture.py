@@ -258,7 +258,7 @@ def counts_config(fx: SimpleNamespace) -> dict:
     from amon.cascade.counts_config import load_counts_config
 
     with mock.patch.dict(os.environ, {"AMON_DATA": str(fx.data)}):
-        cfg = load_counts_config()
+        cfg = load_counts_config(Path(__file__).resolve().parents[1] / "configs" / "gate1_counts.yaml")
     cells = {split: {cell: n for cell, _, _, _, n in fx.spec[split]} for split in fx.spec}
     pins = pool_pins(fx)
     groups = pd.read_parquet(fx.language["file"])["lg_group"].value_counts().to_dict()
@@ -276,6 +276,9 @@ def counts_config(fx: SimpleNamespace) -> dict:
                           "tune": {**cfg["descriptive"]["tune"], "rows": fx.size["tune"], "wildchat_rows": tune["ordinary"]}}
     cfg["language_groups"] = {**cfg["language_groups"], "file": fx.language["file"], "sha256": fx.language["sha256"],
                               "rows": {name: int(groups.get(name, 0)) for name in cfg["language_groups"]["rows"]}}
+    t = fx.gate["thresholds"]
+    z = np.load(fx.paths.probe_store / "logits" / "tune.npy")
+    cfg["rehearsal_facts"] = {"deferred_above_t_star_5": int(np.sum((z > t["t0"]) & (z < t["t1"]) & (z > t["t_star"])))}
     return cfg
 
 
@@ -283,3 +286,43 @@ def counts_paths_for(fx: SimpleNamespace, cfg: dict):
     from amon.cascade.counts_config import counts_paths
 
     return counts_paths(cfg, fx.tcfg, fx.data)
+
+
+def commit_rules_amendment(fx: SimpleNamespace, cfg: dict, sha: str | None = None) -> None:
+    """A stand-in for the rules amendment: it records the language-group file's SHA-256, as section 7 will."""
+    (fx.repo / "prereg" / "amendments" / "2026-12-18-step06.md").write_text(
+        f"# Amendment 2026-12-18: step 06 rules\n\n7. `c_language_groups.parquet` SHA-256: `{sha or cfg['language_groups']['sha256']}`\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "step 06 rules amendment")
+
+
+def counts_setup(fx: SimpleNamespace) -> SimpleNamespace:
+    """After fit_store: the counts config at the fixture's size, its paths and the rules amendment at HEAD."""
+    fx.ccfg = counts_config(fx)
+    fx.cpaths = counts_paths_for(fx, fx.ccfg)
+    commit_rules_amendment(fx, fx.ccfg)
+    return fx
+
+
+def clean_state(fx: SimpleNamespace) -> dict:
+    return {"commit": git(fx.repo, "rev-parse", "HEAD").strip(), "dirty": False}
+
+
+def stage06(fx: SimpleNamespace, module, command: str, **changes):
+    """Script 06's stage on the fixture, as main calls it."""
+    configs = {"cfg": fx.ccfg, "tcfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": fx.gate, "paths": fx.cpaths, **changes}
+    configs.setdefault("state", clean_state(fx))
+    configs.setdefault("sink", lambda line: None)
+    return module.stage(fx.repo, command, **configs)
+
+
+def approve_rehearsal(fx: SimpleNamespace) -> None:
+    """What the commit after STOP Q does: the rehearsal block names rehearsal.json's hash and the rehearsed commit."""
+    stop_q = json.loads((fx.cpaths.reports_dir / "stop_q.json").read_text())
+    fx.ccfg = {**fx.ccfg, "rehearsal": {"sha256": stop_q["rehearsal_sha256"], "commit": stop_q["rehearsed_commit"]}}
+
+
+def rehearse_and_run(fx: SimpleNamespace, module) -> tuple[dict, dict]:
+    stop_q = stage06(fx, module, "rehearse")
+    approve_rehearsal(fx)
+    return stop_q, stage06(fx, module, "run")

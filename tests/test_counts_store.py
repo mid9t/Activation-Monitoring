@@ -99,28 +99,33 @@ def test_parquet_scan_finds_a_marked_value_in_an_allowed_column(store_cfg, tmp_p
 
 
 def _stage06_outputs(tmp_path, monkeypatch):
-    """Stage 06 as it stands, on the fixture, with its outputs and everything it printed or raised."""
+    """Stage 06 on the fixture, rehearsal and held-out run, with every file it wrote, everything it printed, and an
+    error message from a refused run."""
     import amon.guard
     from amon.probe.store import THREAD_VARIABLES
-    from gate_fixture import build_gate, fit_store, marked_values
+    from gate_fixture import build_gate, counts_setup, fit_store, marked_values, rehearse_and_run, stage06
 
     for name in THREAD_VARIABLES:
         monkeypatch.setenv(name, "4")
-    fx = fit_store(build_gate(tmp_path))
+    fx = counts_setup(fit_store(build_gate(tmp_path)))
     monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)
     spec = importlib.util.spec_from_file_location("script_06", ROOT / "scripts" / "06_gate1_counts.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    out = tmp_path / "gate1"
-    configs = {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": fx.gate, "paths": fx.paths, "language": fx.language}
-    module.stage(fx.repo, out, **configs)
-    log = tmp_path / "errors.log"
-    with open(log, "w") as handle:
+    printed = tmp_path / "printed.log"
+    lines: list[str] = []
+    stop_q = stage06(fx, module, "rehearse", sink=lines.append)
+    fx.ccfg = {**fx.ccfg, "rehearsal": {"sha256": stop_q["rehearsal_sha256"], "commit": stop_q["rehearsed_commit"]}}
+    stage06(fx, module, "run", sink=lines.append)
+    with open(printed, "w") as handle:
+        handle.write("\n".join(lines) + "\n")
+        wrong = {**fx.ccfg, "language_groups": {**fx.ccfg["language_groups"], "sha256": "0" * 64}}
         try:
-            module.stage(fx.repo, out / "again", **{**configs, "language": {"file": fx.language["file"], "sha256": "0" * 64}})
+            stage06(fx, module, "preflight", cfg=wrong, sink=lambda line: handle.write(line + "\n"))
         except Exception as error:   # the error message is an output too
             handle.write(f"{type(error).__name__}: {error}\n")
-    files = [p for p in out.rglob("*") if p.is_file()] + [log]
+    roots = (fx.cpaths.store_dir, fx.cpaths.reports_dir)
+    files = [p for root in roots for p in root.rglob("*") if p.is_file()] + [printed]
     return fx, files, marked_values(fx)
 
 

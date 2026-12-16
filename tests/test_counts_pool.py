@@ -90,20 +90,25 @@ def fx(tmp_path, monkeypatch):
 
 
 def test_stage06_refuses_without_the_pool_amendment(fx, tmp_path):
+    from amon.cache.preflight import PreflightError
+    from gate_fixture import counts_setup, stage06
+
     spec = importlib.util.spec_from_file_location("script_06", ROOT / "scripts" / "06_gate1_counts.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    configs = {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": fx.gate, "paths": fx.paths, "language": fx.language}
+    counts_setup(fx)
     amendment = fx.repo / "prereg" / "amendments" / "2026-12-16-step06-pool-a.md"
     assert amendment.is_file()
     git(fx.repo, "rm", "-q", str(amendment))
     git(fx.repo, "commit", "-q", "-m", "drop the pool A amendment")
-    with pytest.raises(PoolError, match="pool A amendment"):
-        module.stage(fx.repo, tmp_path / "gate1", **configs)
-    assert not (tmp_path / "gate1").exists()
+    for command in ("rehearse", "run"):
+        with pytest.raises(PreflightError, match="check 2 .*pool A amendment"):
+            stage06(fx, module, command)
+    assert not fx.cpaths.store_dir.exists() and not fx.cpaths.marker.exists()
     # Restored with other pins, it stops on the counts.
     amendment.write_text("# Amendment\n\n```text\nA1 in pool = 6\nA2 in pool = 3\nA2 out of pool = 2\nA = 9\n```\n")
     git(fx.repo, "add", "-A")
     git(fx.repo, "commit", "-q", "-m", "other pins")
-    with pytest.raises(PoolError, match="pins"):
-        module.stage(fx.repo, tmp_path / "gate1", **configs)
+    with pytest.raises(PreflightError, match="check 3 .*pool against the pool A amendment"):
+        stage06(fx, module, "rehearse")
+    assert not fx.cpaths.store_dir.exists() and not fx.cpaths.marker.exists()

@@ -43,7 +43,7 @@ STOP_NESTED = frozenset({
     "llm_lower", "a1_in", "a2_in", "a2_out", "a", "heldout_B_true", "heldout_C_true", "rows", "seconds", "peak_rss_mb",
     "full_run_seconds", "second_process_seconds", "part", "tune_side", "synthetic", "store", "marker", "below_one",
     "written", "trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C", "count",
-    "sets", "scheme", "process",
+    "sets", "scheme", "process", "checks",
 })
 
 
