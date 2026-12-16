@@ -153,6 +153,10 @@ class GateInputs:
 
     # --- the three sources --------------------------------------------------------------------------------
 
+    def probe_path(self, name: str) -> Path:
+        """A probe store file, hashed against the store's list as it is opened."""
+        return self._file(self.paths.probe_store, self._probe_list, name)
+
     def probe(self):
         """The frozen probe from the store's probe/ files, each hashed against the store's list as it is opened."""
         from amon.probe.train import load_probe
