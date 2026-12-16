@@ -1,6 +1,7 @@
 """Deferral accounting, the pipeline check, and the generator-shift report."""
 
 import numpy as np
+import pytest
 
 from amon.cascade.deferral import (
     budget_check,
@@ -47,7 +48,13 @@ def test_mixed_set_errors_matches_weighted_error(tmp_path):
     weights = {"misses": 5, "ordinary": 50}
     thresholds = {"t_star": 0.1, "tau_llm": 0.0, "t0": -0.5, "t1": 0.5}
     tokens = np.ones(n)
-    report = mixed_set_errors(z, log_odds, y, groups, weights, thresholds, tokens, B=30, seed=1)
+    import amon.cascade.deferral as deferral
+
+    seeds, original = [], deferral._error_interval
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(deferral, "_error_interval", lambda *a: seeds.append(a[-1]) or original(*a))
+        report = mixed_set_errors(z, log_odds, y, groups, weights, thresholds, tokens, B=30, seed=1)
+    assert seeds == [1, 1, 1]          # every policy from seed 1 (step 06, D3)
     costs = item_costs(groups, weights)
     probe = llm_predict(z, thresholds["t_star"])
     llm = llm_predict(log_odds, thresholds["tau_llm"])
@@ -91,7 +98,13 @@ def test_generator_shift_report(tmp_path):
 
     left = draw(30, 0.0)
     right = draw(30, 0.4)
-    report = generator_shift(*left, *right, B=40, seed=1)
+    import amon.cascade.deferral as deferral
+
+    seeds, original = [], deferral._auroc_interval
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(deferral, "_auroc_interval", lambda *a: seeds.append(a[-1]) or original(*a))
+        report = generator_shift(*left, *right, B=40, seed=1)
+    assert seeds == [1, 1]             # both AUROCs from seed 1 (step 06, D3)
     write_generator_shift(tmp_path, report)
     payload = read_json(tmp_path / "generator_shift.json")
     assert set(payload) == {"trainval", "tune"}

@@ -85,8 +85,8 @@ def mixed_set_errors(z, log_odds, y, groups, weights, thresholds, tokens, B, see
     inside = (z > thresholds["t0"]) & (z < thresholds["t1"])
     report = {
         "probe_only": _error_interval(probe, y, groups, weights, costs, B, seed),
-        "llm_only": _error_interval(llm, y, groups, weights, costs, B, seed + 1),
-        "band": _error_interval(band, y, groups, weights, costs, B, seed + 2),
+        "llm_only": _error_interval(llm, y, groups, weights, costs, B, seed),
+        "band": _error_interval(band, y, groups, weights, costs, B, seed),
         "realized_deferral": deferral_rates(inside, tokens),
     }
     return report
@@ -122,7 +122,7 @@ def generator_shift(trainval_z, trainval_y, trainval_groups, tune_z, tune_y, tun
     """Probe AUROC on train-val and on the tune pool, each with a group-stratified interval."""
     return {
         "trainval": _auroc_interval(trainval_z, trainval_y, trainval_groups, B, seed),
-        "tune": _auroc_interval(tune_z, tune_y, tune_groups, B, seed + 1),
+        "tune": _auroc_interval(tune_z, tune_y, tune_groups, B, seed),
     }
 
 

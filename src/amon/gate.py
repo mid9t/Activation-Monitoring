@@ -117,7 +117,7 @@ def variance_deff(z, log_odds, y, groups, weights, tau, t_star, clusters, B, see
         return weighted_error(probe_pred[idx], y[idx], costs)
 
     clustered = paired_bootstrap(statistic, len(y), B, seed, clusters=clusters, strata=groups)
-    items = paired_bootstrap(statistic, len(y), B, seed + 1, clusters=None, strata=groups)
+    items = paired_bootstrap(statistic, len(y), B, seed, clusters=None, strata=groups)
     item_var = float(np.var(items))
     if item_var == 0:
         return 1.0
