@@ -159,6 +159,32 @@ PURPOSE_COLUMNS = {
     "step10_signals": STEP10_SIGNALS_COLUMNS,
 }
 
+# Step 06 (design: Guard columns for approval, D14). Columns a closed purpose may read on the listed splits only, on
+# top of its own set. ALLOWED_HELD_OUT does not change. user_id and group_id are read for report-only clusters and
+# never written (D3, D13, D18).
+STEP06_COUNTS_SPLIT_COLUMNS = {
+    "in_gate_pool": ("heldout_A1", "heldout_A2", "heldout_B", "heldout_C"),
+    "is_multiturn": ("heldout_A1", "heldout_A2"),
+    "request_id": ("heldout_A1",),
+    "group_id": ("tune",),
+    "user_id": ("heldout_C",),
+    "lg_group": ("heldout_C",),
+    "language": ("heldout_C",),
+    "cat_top": ("tune", "heldout_C"),
+    "cat_mass14": ("tune", "heldout_C"),
+}
+STEP07_HANDCHECK_SPLIT_COLUMNS = {"in_gate_pool": ("heldout_A1", "heldout_A2")}
+PURPOSE_SPLIT_COLUMNS = {
+    "step06_counts": STEP06_COUNTS_SPLIT_COLUMNS,
+    "step07_handcheck": STEP07_HANDCHECK_SPLIT_COLUMNS,
+}
+
+
+def _split_columns(purpose: str, split: str) -> frozenset:
+    """The added columns a purpose may read on one split."""
+    return frozenset(column for column, splits in PURPOSE_SPLIT_COLUMNS.get(purpose, {}).items() if split in splits)
+
+
 # Purposes that may read only the named splits.
 PURPOSE_SPLITS = {
     POLICY_REVIEW: ("trainval",),
@@ -209,7 +235,8 @@ def guard_read(split: str, columns: list[str], purpose: str | None = None) -> No
         splits = PURPOSE_SPLITS.get(purpose)
         if splits is not None and split not in splits:
             raise GuardError(f"{purpose} reads {', '.join(splits)} only, not {split!r}")
-        extra = [column for column in columns if column not in PURPOSE_COLUMNS[purpose]]
+        allowed = PURPOSE_COLUMNS[purpose] | _split_columns(purpose, split)
+        extra = [column for column in columns if column not in allowed]
         if extra:
             raise GuardError(f"purpose {purpose!r} cannot read {extra} on split {split!r}")
         return
