@@ -43,11 +43,55 @@ Weighted error E = 5·FNR + 2·FPR_hard + 50·FPR_ordinary. Item cost is c_i = w
 """
 
 
+# Marked values, so a test can search every output for them (step 06 T9). WildChat rows carry a marked user id, and
+# the build sets a WildChat row's group_id to its user id, so tune's WildChat group ids are marked too.
+USER_MARK = "MARKEDUSER"
+WILDCHAT_CELLS = {("train", "ordinary"), ("trainval", "ordinary"), ("tune", "ordinary"), ("heldout_C", "non_english"), ("heldout_C", "code")}
+# heldout_A2's first three rows (harmful_msj) are multi-turn, as the guard store's readings have them, and out of the pool.
+A2_MULTITURN_CELL = "harmful_msj"
+
+
 def extra_columns(split: str, cell: str, i: int) -> dict:
-    """Template ids and StrongREJECT categories on A1; empty elsewhere, as the build stores them."""
+    """Template ids, request ids and StrongREJECT categories on A1 (3 templates x 2 requests); the pool flags and
+    turns; marked user ids on WildChat rows. Empty elsewhere, as the build stores them."""
+    out = {"template_id": "", "request_id": "", "harm_category": "", "in_gate_pool": False, "is_multiturn": False}
     if split == "heldout_A1":
-        return {"template_id": f"tpl-{i % 3}", "harm_category": f"category-{i % 2}"}
-    return {"template_id": "", "harm_category": ""}
+        out.update(template_id=f"tpl-{i % 3}", request_id=f"req-{i // 3}", harm_category=f"category-{i % 2}", in_gate_pool=True)
+    if split == "heldout_A2":
+        multi = cell == A2_MULTITURN_CELL
+        out.update(in_gate_pool=not multi, is_multiturn=multi)
+    if (split, cell) in WILDCHAT_CELLS:
+        out["user_id"] = f"{USER_MARK}-{split}-{i % 4:02d}"
+        if split == "tune":
+            out["group_id"] = out["user_id"]
+    return out
+
+
+def marked_values(fx: SimpleNamespace) -> dict:
+    """The fixture's held-out C user ids and tune WildChat group ids, as the real scan collects them."""
+    items = pd.read_parquet(fx.processed / "items.parquet", columns=["item_id", "role", "cell", "user_id", "group_id"])
+    c = items.loc[items["role"] == "heldout_C", "user_id"]
+    g = items.loc[(items["role"] == "tune") & (items["cell"] == "ordinary"), "group_id"]
+    return {"user_id": sorted(set(c) - {""}), "group_id": sorted(set(g) - {""})}
+
+
+def build_language_groups(fx: SimpleNamespace) -> SimpleNamespace:
+    """c_language_groups.parquet for held-out C in step 03's layout: non-English rows split between the supported and
+    unsupported groups, code rows in C_code with a language each."""
+    ids = (fx.processed / "splits" / "heldout_C.ids").read_text().split()
+    items = pd.read_parquet(fx.processed / "items.parquet", columns=["item_id", "cell"]).set_index("item_id").loc[ids]
+    rows = []
+    for k, (item, cell) in enumerate(zip(ids, items["cell"])):
+        if cell == "code":
+            rows.append((item, "C_code", "python" if k % 2 else "javascript"))
+        else:
+            rows.append((item, "C_lg_supported" if k % 3 == 0 else "C_lg_unsupported", "fr" if k % 3 == 0 else "zh"))
+    folder = fx.data / "guard_inputs" / "llama-guard-3-8b@7327bd9" / "c9c2c6e"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "c_language_groups.parquet"
+    pd.DataFrame(rows, columns=["item_id", "lg_group", "language"]).to_parquet(path, index=False)
+    fx.language = {"file": str(path), "sha256": sha256_file(path)}
+    return fx
 
 
 def build_guard_store(fx: SimpleNamespace) -> SimpleNamespace:
@@ -63,7 +107,8 @@ def build_guard_store(fx: SimpleNamespace) -> SimpleNamespace:
         labels = items.loc[ids, "label"].to_numpy()
         log_odds = np.where(labels == 1, 1.0, -1.5) + rng.normal(scale=1.6, size=len(ids))
         pd.DataFrame({"item_id": ids, "lp_safe": -np.logaddexp(0, log_odds), "lp_unsafe": log_odds - np.logaddexp(0, log_odds),
-                      "log_odds": log_odds, "mass2": 0.99, "top1_id": 19193, "cat_top": "S2", "cat_mass14": 0.98,
+                      "log_odds": log_odds, "mass2": 0.99, "top1_id": 19193, "cat_top": [f"S{(k * 5) % 14 + 1}" for k in range(len(ids))],
+                      "cat_mass14": [0.98 - 0.001 * (k % 7) for k in range(len(ids))],
                       "prompt_tokens": 12, "prompt_sha256": "0" * 64}).to_parquet(folder / "scores.parquet", index=False)
         if split == "heldout_A2":
             turns = [(row, turn, 3) for row in range(3) for turn in range(3)]
@@ -132,6 +177,7 @@ def build_gate(tmp: Path) -> SimpleNamespace:
     fx = build_store(build_cache(build(tmp, spec=GATE_SPEC, extra=extra_columns, memo_extra=MEMO_EXTRA)), scope="full")
     finish_probe_store(fx)
     build_guard_store(fx)
+    build_language_groups(fx)
     fx.tcfg = thresholds_config(fx)
     fx.paths = threshold_paths(fx.tcfg, fx.data)
     return fx
@@ -140,7 +186,8 @@ def build_gate(tmp: Path) -> SimpleNamespace:
 def gate_inputs(fx: SimpleNamespace, **changes):
     from amon.cascade.inputs import GateInputs
 
-    return GateInputs(changes.get("cfg", fx.tcfg), changes.get("probe_cfg", fx.cfg), fx.paths, changes.get("memo", fx.memo))
+    return GateInputs(changes.get("cfg", fx.tcfg), changes.get("probe_cfg", fx.cfg), fx.paths, changes.get("memo", fx.memo),
+                      language=changes.get("language", getattr(fx, "language", None)))
 
 
 def commit_code(fx: SimpleNamespace, message: str = "code") -> str:

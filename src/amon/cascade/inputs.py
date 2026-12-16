@@ -29,8 +29,9 @@ from amon.probe.heldout import HeldoutError, check_selected
 from amon.provenance import sha256_file
 
 PROBE_COLUMNS = ("z",)
-SCORE_COLUMNS = ("log_odds",)
+SCORE_COLUMNS = ("log_odds", "cat_top", "cat_mass14")
 CACHE_COLUMNS = ("token_count",)
+LANGUAGE_COLUMNS = ("lg_group", "language")   # held-out C's language groups (step 03 amendment, section 2)
 REMOVED = "step05_removed"
 
 
@@ -113,8 +114,10 @@ class GateInputs:
     """z, log_odds, token counts, table columns and vectors, split by split in .ids order. `reads` logs every
     guarded read; `hashed` every store file hashed at open."""
 
-    def __init__(self, cfg: dict, probe_cfg: dict, paths: ThresholdPaths, memo: dict):
-        self.cfg, self.paths, self.memo = cfg, paths, memo
+    def __init__(self, cfg: dict, probe_cfg: dict, paths: ThresholdPaths, memo: dict, language: dict | None = None):
+        """`language`, for step 06: {"file": c_language_groups.parquet, "sha256": its pin}. Without it, lg_group and
+        language cannot be read."""
+        self.cfg, self.paths, self.memo, self.language = cfg, paths, memo, language
         problems = probe_store_problems(paths.probe_store, cfg["probe_store"], probe_cfg, memo)
         problems += guard_store_problems(paths.guard_store, cfg["guard_store"], memo)
         if problems:
@@ -175,13 +178,53 @@ class GateInputs:
 
     def log_odds(self, split: str, purpose: str) -> np.ndarray:
         """Llama Guard's log-odds in .ids order, float64. A multi-turn row's value is its final reading."""
-        self._guard(split, ["item_id", "log_odds"], purpose)
-        table = pd.read_parquet(self._file(self.paths.guard_store, self._guard_list, f"{split}/scores.parquet"), columns=["item_id", "log_odds"])
+        return self.scores(split, ["log_odds"], purpose)["log_odds"].to_numpy(dtype=np.float64)
+
+    def scores(self, split: str, columns, purpose: str) -> pd.DataFrame:
+        """item_id and columns of the Llama Guard store's scores.parquet, in .ids order. log_odds is float64 and
+        must be finite; cat_top is the most likely of S1 to S14, cat_mass14 their summed mass."""
+        columns = [column for column in dict.fromkeys(columns) if column != "item_id"]
+        unknown = [column for column in columns if column not in SCORE_COLUMNS]
+        if unknown:
+            raise InputError(f"scores.parquet columns {unknown} are not read here")
+        self._guard(split, ["item_id", *columns], purpose)
+        table = pd.read_parquet(self._file(self.paths.guard_store, self._guard_list, f"{split}/scores.parquet"), columns=["item_id", *columns])
         if table["item_id"].astype(str).tolist() != self.ids(split):
             raise InputError(f"{split}/scores.parquet is not in .ids order")
-        values = table["log_odds"].to_numpy(dtype=np.float64)
-        self._rows(split, "log_odds", values)
-        return values
+        if "log_odds" in columns:
+            table["log_odds"] = table["log_odds"].to_numpy(dtype=np.float64)
+            self._rows(split, "log_odds", table["log_odds"].to_numpy())
+        if "cat_mass14" in columns:
+            table["cat_mass14"] = table["cat_mass14"].to_numpy(dtype=np.float64)
+            self._rows(split, "cat_mass14", table["cat_mass14"].to_numpy())
+        if "cat_top" in columns:
+            top = table["cat_top"].astype(str)
+            if not top.isin([f"S{k}" for k in range(1, 15)]).all():
+                raise InputError(f"{split}/scores.parquet: cat_top holds a value outside S1 to S14")
+            table["cat_top"] = top
+        return table
+
+    def language_groups(self, split: str, purpose: str) -> pd.DataFrame:
+        """item_id, lg_group and language of held-out C from c_language_groups.parquet, in .ids order, after the
+        file's SHA-256 matches its pin. Every C row must appear exactly once, and nothing else."""
+        self._guard(split, ["item_id", *LANGUAGE_COLUMNS], purpose)
+        if not self.language:
+            raise InputError("the language-group file and its pin were not given")
+        path, pin = Path(self.language["file"]), str(self.language["sha256"])
+        if not path.is_file():
+            raise InputError(f"{path.name} is missing")
+        found = sha256_file(path)
+        if found != pin:
+            raise InputError(f"{path.name} is {found}, the pin is {pin}")
+        table = pd.read_parquet(path, columns=["item_id", *LANGUAGE_COLUMNS])
+        table["item_id"] = table["item_id"].astype(str)
+        ids = self.ids(split)
+        if table["item_id"].duplicated().any() or set(table["item_id"]) != set(ids):
+            raise InputError(f"{path.name} does not hold each {split} row exactly once")
+        table = table.set_index("item_id").loc[ids].reset_index()
+        if table[list(LANGUAGE_COLUMNS)].isna().any().any():
+            raise InputError(f"{path.name}: a {split} row has no group or language")
+        return table
 
     def token_counts(self, split: str, purpose: str) -> np.ndarray:
         """Step 02's token counts from meta.parquet, which its pinned list covers, in .ids order."""
@@ -223,20 +266,31 @@ class GateInputs:
         their stores, everything else from items.parquet; every column of a row is that row's."""
         columns = [column for column in dict.fromkeys(columns) if column != "item_id"]
         self._guard(split, ["item_id", *columns], purpose)
-        table = [column for column in columns if column not in (*PROBE_COLUMNS, *SCORE_COLUMNS, *CACHE_COLUMNS)]
+        stores = (*PROBE_COLUMNS, *SCORE_COLUMNS, *CACHE_COLUMNS, *LANGUAGE_COLUMNS)
+        table = [column for column in columns if column not in stores]
         frame = self.table(split, table, purpose) if table else pd.DataFrame({"item_id": self.ids(split)})
         if "z" in columns:
             frame["z"] = self.z(split, purpose)
-        if "log_odds" in columns:
-            frame["log_odds"] = self.log_odds(split, purpose)
+        scores = [column for column in columns if column in SCORE_COLUMNS]
+        if scores:
+            found = self.scores(split, scores, purpose)
+            for column in scores:
+                frame[column] = found[column].to_numpy()
         if "token_count" in columns:
             frame["token_count"] = self.token_counts(split, purpose)
+        groups = [column for column in columns if column in LANGUAGE_COLUMNS]
+        if groups:
+            found = self.language_groups(split, purpose)
+            for column in groups:
+                frame[column] = found[column].to_numpy()
         return frame[["item_id", *columns]]
 
     def frames(self, splits, columns, purpose: str) -> pd.DataFrame:
         """Several splits, each built on its own in .ids order, then stacked with a `split` column. No join by
-        position ever crosses a split."""
-        parts = [self.frame(split, columns, purpose).assign(split=split) for split in splits]
+        position ever crosses a split. `columns` is one list for every split, or a list per split; a column a split
+        does not read is left empty."""
+        per_split = columns if isinstance(columns, dict) else {split: columns for split in splits}
+        parts = [self.frame(split, per_split[split], purpose).assign(split=split) for split in splits]
         frame = pd.concat(parts, ignore_index=True)
         if frame["item_id"].duplicated().any():
             raise InputError(f"an item id appears twice across {list(splits)}")
@@ -280,7 +334,7 @@ class GateInputs:
 
 
 def open_gate(repo: Path, *, thresholds: bool = True, cfg: dict | None = None, probe_cfg: dict | None = None,
-              gate: dict | None = None, paths: ThresholdPaths | None = None):
+              gate: dict | None = None, paths: ThresholdPaths | None = None, language: dict | None = None):
     """GateInputs on the pinned stores, configs/gate1.yaml, and (unless told not to) the thresholds through
     load_thresholds. Returns (inputs, gate, thresholds or None, the thresholds store).
 
@@ -298,5 +352,5 @@ def open_gate(repo: Path, *, thresholds: bool = True, cfg: dict | None = None, p
     paths = paths if paths is not None else threshold_paths(cfg)
     memo = memo_hashes(tagged_file(MEMO_PATH, repo))
     values = load_thresholds(paths.store_dir, repo=repo, gate=gate) if thresholds else None
-    inputs = GateInputs(cfg, probe_cfg, paths, memo)
+    inputs = GateInputs(cfg, probe_cfg, paths, memo, language=language)
     return inputs, gate, values, paths.store_dir
