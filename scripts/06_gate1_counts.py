@@ -84,7 +84,7 @@ def run_counts(items: pd.DataFrame, thresholds: dict, gate: dict, out: Path) -> 
         z, log_odds, y, groups, clusters = _columns(frame, name)
         result = compare_probe_and_llm(
             z, log_odds, y, groups, gate["weights"], thresholds["tau_llm"], thresholds["t_star"],
-            clusters=clusters, B=B, seed=seed,
+            clusters=clusters, B=B, seed=seed, metric="weighted" if name == "tune_adversarial" else "rate",
         )
         result["interval"] = list(result["interval"])
         condition["sets"][name] = result
