@@ -129,8 +129,9 @@ store:
                  label, group, z, log_odds, cat_top, cat_mass14, token_count,
                  probe_pred, llm_pred, region_5, outcome_5, region_10, outcome_10]
   category_columns: [stratum, n, llm_rate, llm_lo, llm_hi, llm_wilson_lo, llm_wilson_hi, probe_rate, probe_lo, probe_hi,
-                     probe_wilson_lo, probe_wilson_hi, F, F_lo, F_hi, U, U_lo, U_hi, I, I_lo, I_hi, U_share, turns,
-                     interval, wilson_label, category, n_errors, share]
+                     probe_wilson_lo, probe_wilson_hi, F, F_lo, F_hi, F_wilson_lo, F_wilson_hi, U, U_lo, U_hi,
+                     U_wilson_lo, U_wilson_hi, I, I_lo, I_hi, I_wilson_lo, I_wilson_hi, U_share, interval, wilson_label,
+                     category, n_errors, share]
   never_written: [messages, user_id, group_id, text, prompt]
 
 # Set by a separate commit after Ryu approves rehearsal.json at STOP Q. Never by a run.
