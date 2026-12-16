@@ -309,7 +309,7 @@ k at 10% = {k[10]}
 
 ## 2. Band rule (I-71, D9)
 
-The band is a window of exactly k items in probe-score (z) order. Both edges of the window must fall between two distinct scores, or beyond the lowest or highest score; a window that would split tied scores is skipped, because no threshold can produce it. Each window's weighted error is summed exactly. The lowest error wins; windows within 1e-12 of it are ties, and the one with the highest start wins, as for single thresholds (amendment 2026-12-14, section 1). If no window qualifies, stage 05 stops and reports; k is never shrunk or widened.
+The band is a window of exactly k items in probe-score (z) order. Both edges of the window must fall between two distinct scores, or beyond the lowest or highest score; a window that would split tied scores is skipped, because no threshold can produce it. Each window's weighted error is summed exactly. The lowest error wins; windows within 1e-12 of it are ties, and the one with the highest start wins, as for single thresholds (amendment `2026-12-14-step04.md`, section 1). If no window qualifies, stage 05 stops and reports; k is never shrunk or widened.
 
 t0 and t1 sit halfway between the boundary items' scores, or at minus or plus infinity when an edge is beyond the pool. t0 is at or above the last item below the band and strictly below the first item inside. t1 is strictly above the last item inside and at or below the first item above; where the midpoint of two neighbouring doubles rounds onto the last item inside, t1 takes the first item above instead. z ≤ t0 is called benign, z ≥ t1 harmful, and the open interval goes to Llama Guard at `tau_llm`.
 

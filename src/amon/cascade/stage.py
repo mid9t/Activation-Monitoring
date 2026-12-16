@@ -175,7 +175,7 @@ def run_stage(*, repo: Path, paths: ThresholdPaths, cfg: dict, gate: dict, probe
                    "guard_store": {"root": str(paths.guard_store), "sha256_txt": sha256_file(paths.guard_store / "sha256.txt")},
                    "configs": run["configs"]},
         "method": {"rounding": "k = floor((b * N + 50) / 100), b in whole percent", "band": cfg["band"], "fit_order": cfg["fit_order"],
-                   "single_threshold": "fit_single_threshold, amendment 2026-12-14 section 1", "second_search": "frontier.py, whole-number costs"},
+                   "single_threshold": "fit_single_threshold, amendment 2026-12-14-step04.md section 1", "second_search": "frontier.py, whole-number costs"},
         "machine": {**machine(), "platform": platform.platform()}, "library_versions": library_versions(),
         "draws": {"seed": int(cfg["seed"]), "salts": list(cfg["salts"]), "draws": 0},
         "runs": [run], "reads": reads, "files": files,
