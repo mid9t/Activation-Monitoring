@@ -1,20 +1,28 @@
-"""Stage 10. Fit the two Gate 2 signals on train. Runs only after a pass."""
+"""Stage 10. Fit the two Gate 2 signals on train. Runs only after a pass.
+
+Reads through GateInputs under the closed purpose step10_signals, which covers train, train-val and tune only: the
+frozen probe and its train-val z from the probe store, and the vectors from step 02's cache through CacheReader.
+"""
 
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import numpy as np
-import pandas as pd
 
-from amon.cache.extract import load_rows
-from amon.config import load_config, require_paths
+from amon.cascade.inputs import open_gate
+from amon.config import load_config, repo_root, require_paths
 from amon.density import fit_tied_density, min_mahalanobis_sq, reference_quantiles
 from amon.guard import GuardError, guard_read
 from amon.io import read_json, write_json
-from amon.probe import ensemble_std, fit_ensemble, load_probe
+from amon.probe import ensemble_std, fit_ensemble
+from amon.probe.config import load_probe_config
 from amon.provenance import publish_manifest, write_manifest
 from amon.registry import clear_registry, orientation_holds, register_score, run_orientation_tests
+
+PURPOSE = "step10_signals"
+SPLITS = ("train", "trainval", "tune")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,29 +31,35 @@ def main(argv: list[str] | None = None) -> int:
     decision = read_json(paths.data_root / "gate1" / "decision.json")
     if decision["branch"] != "pass":
         raise SystemExit(f"stage 10 runs only after a pass; branch is {decision['branch']}")
-    probe_cfg = load_config("probe.yaml")
-    signal_cfg = load_config("signals.yaml")
-    models = load_config("models.yaml")
+    probe_cfg = load_probe_config()
+    inputs, _, _, _ = open_gate(repo_root(), thresholds=False, probe_cfg=probe_cfg)
+    out = paths.data_root / "signals"
+    run_signals(inputs, probe_cfg, load_config("signals.yaml"), out)
+    sha = load_config("models.yaml")["monitored"]["revision"]
+    manifest = write_manifest(out, [], {"seed": 0, "device": paths.device, "model_sha": sha, "reads": inputs.reads})
+    publish_manifest(manifest, "10_signals.json")
+    return 0
+
+
+def run_signals(inputs, probe_cfg: dict, signal_cfg: dict, out: Path) -> dict:
+    out = Path(out)
     layer = int(probe_cfg["selected"]["layer"])
     C = float(probe_cfg["selected"]["C"])
-    sha = models["monitored"]["revision"]
-    cache = paths.data_root / "cache" / f"llama3-8b-instruct@{sha}"
-    items = pd.read_parquet(paths.data_root / "processed" / "items.parquet")
-    train = _matrix(cache / "train", items.loc[items["role"] == "train"], layer)
-    probe = load_probe(paths.data_root / "probes" / f"lr_L{layer}_C{C:.0e}")
+    train = _matrix(inputs, "train", layer)
+    probe = inputs.probe()
     seeds = list(range(int(signal_cfg["ensemble"]["seeds"][0]), int(signal_cfg["ensemble"]["seeds"][1]) + 1))
     members = fit_ensemble(
         train["X"], train["y"], train["group_id"], C, (probe.mean, probe.std), seeds, probe_cfg["class_weight"]
     )
     density = fit_tied_density(train["X"], train["cell"], signal_cfg["density"]["classes"])
     clear_registry()
-    for role in ("train", "trainval", "tune"):
-        block = _matrix(cache / role, items.loc[items["role"] == role], layer)
+    for split in SPLITS:
+        block = train if split == "train" else _matrix(inputs, split, layer)
         std = ensemble_std(members, block["X"])
         dist = min_mahalanobis_sq(block["X"], density)
-        _save(paths.data_root / "signals" / "ensemble" / f"{role}.npy", std)
-        _save(paths.data_root / "signals" / "density" / f"{role}.npy", dist)
-        guard_read(role, ["ensemble", "density"])
+        _save(out / "ensemble" / f"{split}.npy", std)
+        _save(out / "density" / f"{split}.npy", dist)
+        guard_read(split, ["ensemble", "density"])
     try:
         guard_read("heldout_A1", ["ensemble"])
     except GuardError:
@@ -54,36 +68,31 @@ def main(argv: list[str] | None = None) -> int:
         heldout_blocked = False
     if not heldout_blocked:
         raise SystemExit("guard_read did not refuse a held-out signal")
-    trainval = _matrix(cache / "trainval", items.loc[items["role"] == "trainval"], layer)
-    z = np.load(paths.data_root / "scores" / "probe" / "trainval.npy")
+    trainval = _matrix(inputs, "trainval", layer)
+    z = inputs.z("trainval", PURPOSE)
     probe_error = ((z > 0) != trainval["y"]).astype(float)
-    ensemble_signal = np.load(paths.data_root / "signals" / "ensemble" / "trainval.npy")
-    density_signal = np.load(paths.data_root / "signals" / "density" / "trainval.npy")
+    ensemble_signal = np.load(out / "ensemble" / "trainval.npy")
+    density_signal = np.load(out / "density" / "trainval.npy")
     register_score("ensemble", "defer", lambda: orientation_holds(ensemble_signal, probe_error))
     register_score("density", "defer", lambda: orientation_holds(density_signal, probe_error))
     results = run_orientation_tests()
     quantiles = reference_quantiles(density_signal)
-    write_json(
-        paths.data_root / "signals" / "orientation.json",
-        {"tests": results, "density_trainval_quantiles": quantiles, "shrinkage": density["shrinkage"]},
-    )
-    manifest = write_manifest(paths.data_root / "signals", [], {"seed": 0, "device": paths.device, "model_sha": sha})
-    publish_manifest(manifest, "10_signals.json")
-    return 0
+    payload = {"tests": results, "density_trainval_quantiles": quantiles, "shrinkage": density["shrinkage"]}
+    write_json(out / "orientation.json", payload)
+    return payload
 
 
-def _matrix(split_dir, items, layer):
-    ids = [line.strip() for line in (split_dir / "split.ids").read_text().splitlines() if line.strip()]
-    ordered = items.set_index("item_id").loc[ids]
-    cells = ordered["cell"].astype(str).to_numpy()
+def _matrix(inputs, split, layer):
+    table = inputs.table(split, ["cell", "label", "group_id"], PURPOSE)
+    cells = table["cell"].astype(str).to_numpy()
     mapped = np.array([
         "harmful" if cell == "vanilla_harmful" else "benign_wj" if cell == "vanilla_benign" else "ordinary"
         for cell in cells
     ])
     return {
-        "X": np.asarray(load_rows(split_dir, "last", layer), dtype=np.float64),
-        "y": ordered["label"].to_numpy(),
-        "group_id": ordered["group_id"].to_numpy(),
+        "X": np.asarray(inputs.vectors(split, layer, PURPOSE), dtype=np.float64),
+        "y": table["label"].to_numpy(),
+        "group_id": table["group_id"].to_numpy(),
         "cell": mapped,
     }
 

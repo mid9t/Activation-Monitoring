@@ -3,6 +3,8 @@
 from amon.cascade.headroom import headroom_counts
 from amon.cascade.metric import item_costs, weighted_error
 from amon.cascade.thresholds import (
+    band_search,
+    budget_k,
     cascade_predict,
     fit_band,
     fit_llm_threshold,
@@ -10,6 +12,8 @@ from amon.cascade.thresholds import (
 )
 
 __all__ = [
+    "band_search",
+    "budget_k",
     "cascade_predict",
     "fit_band",
     "fit_llm_threshold",

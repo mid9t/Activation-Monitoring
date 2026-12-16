@@ -1,0 +1,49 @@
+# Step 05 fit thresholds. Design: docs/Step 05 design fit thresholds.md. Memo sections 4, 5, 6, 8 and 17 govern.
+# configs/gate1.yaml keeps the weights and budgets; this file keeps step 05's own settings. No run writes either.
+build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+seed: 20261026                   # the study seed; step 05 draws nothing, so no salt is used
+salts: []
+
+pool:                            # memo section 4: the tune pool is tune.ids
+  split: tune
+  rows: 87114
+  cells: {adversarial_harmful: misses, adversarial_benign: hard_negatives, ordinary: ordinary}
+  cell_rows: {adversarial_harmful: 38780, adversarial_benign: 28334, ordinary: 20000}
+removed:                         # I-19: the sidecar rows removed from tune, report only (D4)
+  split: sidecar_removed
+  rows: 12755
+  tune_cell_rows: {adversarial_harmful: 1220, adversarial_benign: 10488}
+
+budget:                          # D3 and I-23: k = floor((b * N + 50) / 100) in whole numbers, b in whole percent
+  rounding: nearest_half_up
+  expected_k: {5: 4356, 10: 8711}
+  expected_k_with_removed: {5: 4941, 10: 9882}
+band:                            # D9 and I-71
+  window: exactly_k
+  cuts: between_distinct_scores
+  outer_cuts: infinite
+  ties: highest_window
+  tie_tolerance: 1.0e-12
+  no_valid_window: stop
+fit_order: [tau_llm, band_5, band_10, t_star]   # memo section 8
+
+length_bins:                     # D8 and I-12. A bin holds counts above one edge and up to and including the next;
+  column: token_count            # the first bin holds counts up to 16, the last is open above 1,024
+  edges: [16, 24, 32, 48, 64, 128, 192, 256, 384, 512, 1024]
+
+probe_store:                     # step 04, accepted at STOP L
+  root: ${AMON_DATA}/probes/llama3-8b-instruct@8afb486/c9c2c6e
+  sha256_txt: 4f6368ebd920ecf64c95cf7f5b65dd7e3b8e5c53572a64901a43e1383c672d5b
+  cache_sha256_txt: eeeb339eca916d20d32b049c2db5e89ae51234c5e04c0ce7e91c69999ba4c777
+  refit_threshold_file: chosen.json   # its refit threshold is fit on train and is never t_star
+cache_root: ${AMON_DATA}/cache/llama3-8b-instruct@8afb486/c9c2c6e   # step 02, read only, for token counts
+guard_store:                     # step 03, accepted at STOP I
+  root: ${AMON_DATA}/llm/llama-guard-3-8b@7327bd9/c9c2c6e
+  sha256_txt: 66aa10b5b063e687e83d581fd73abdb55023916413e7c1946f38b12984b87fa1
+  policy_sha256: b196379904459db71ce4e1ca9aba4521e8794f7fd6e52c0171bb8bba6c751102
+  template_sha256: 8df740b0c56a9496418cf39cfdca0db0e82404bb406dd138bc91542bcd119b04
+  local_only: [sha256.txt, policy_review.csv, verify/]   # written on the Mac after the job's sha256.txt (step 03)
+
+# Output roots. Never under processed/, raw/ or prereg/.
+output_root: ${AMON_DATA}/gate1/c9c2c6e/thresholds
+reports_dir: ${AMON_DATA}/reports/step05

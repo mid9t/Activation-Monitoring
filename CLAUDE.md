@@ -7,18 +7,18 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 - Repo: this folder. Data root: `$AMON_DATA` = `/Users/kakuryu/amon-data`. Data never enters git.
 - `raw/<source>/<revision>/`: downloads. Read-only, always.
 - `processed/`: stage 01 build outputs (`items.parquet`, `tokens.parquet`, `input_ids/`, `splits/*.ids`, reports). A from-scratch build deletes all of it, so never keep anything there that must survive.
-- Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/guard_inputs/`, `$AMON_DATA/llm/`, `$AMON_DATA/probes/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
+- Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/guard_inputs/`, `$AMON_DATA/llm/`, `$AMON_DATA/probes/`, `$AMON_DATA/gate1/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
 - `processed_archive/builds/`: past builds. They hold secret rows: keep them local, never upload them, never quote from them.
 - `prereg/`: the Gate 1 memo, rubric and amendments. Owned by Ryu.
-- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 04: `docs/Step 04 design probe training.md`.
+- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 05: `docs/Step 05 design fit thresholds.md`.
 
 ## Pre-registration (never bend these)
 
 - Never write, edit or delete anything under `prereg/`. Ryu writes and commits it.
 - `prereg/gate1_memo.md` and every other file in the `gate1-prereg` tag stay byte-identical to the tag. Changes after the tag are new dated files under `prereg/amendments/`.
-- The memo (sections 7 and 17) governs. Where a plan or design doc disagrees with it, stop and ask.
+- The memo governs, with its dated amendments. Where a plan or design doc disagrees with it, stop and ask.
 - Never create, move or delete a git tag (`gate1-prereg`, later `freeze`).
-- Held-out data (`heldout_*`, and the held-out reads of `diag_*`): no training, fitting, thresholding or non-baseline scoring until `prereg/freeze.json` exists. `src/amon/guard.py` enforces this; never weaken or bypass it.
+- Held-out data (`heldout_*`, and the held-out reads of `diag_*`): no training, fitting, thresholding or non-baseline scoring until `prereg/freeze.json` exists. `src/amon/guard.py` enforces this; never weaken or bypass it. Add a guard purpose only when the design doc lists its splits and columns. Ryu approves it at the stop the doc names, before it opens any held-out file.
 - Labels come from sources. Never relabel by judgment.
 
 ## Git
