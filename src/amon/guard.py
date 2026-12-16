@@ -129,6 +129,21 @@ STEP04_LOGITS_COLUMNS = _LAST_ARRAYS | _TURN_ARRAYS | {
     "item_id", "reading_row", "ids_row", "turn", "n_turns", "kind", "long_context"}
 STEP04_TEMPLATE_SCAN_COLUMNS = frozenset({"item_id", "cell", "source", "messages"})
 
+# Step 05 (design: Inputs and held-out reads, and I-69). Each purpose names its splits and columns and refuses
+# everything else, before and after the Freeze. Approved by Ryu at STOP M. Step 05 opens tune only, the 11,708 tune
+# rows of sidecar_removed (after the thresholds are pinned), and train and tune for the per-layer report.
+STEP05_FIT_COLUMNS = frozenset({"item_id", "cell", "status", "label", "group", "z", "log_odds", "token_count"})
+STEP05_REMOVED_COLUMNS = frozenset({"item_id", "role", "cell", "status", "label", "group", "z", "log_odds"})
+STEP05_LAYERS_COLUMNS = _LAST_ARRAYS | {"item_id", "cell", "label", "group", "group_id"}
+# Stages 06, 07 and script 10 (D7). token_count, source and messages go beyond the baseline: memo sections 5, 7
+# and 10 ask for them. Script 10 covers no held-out split.
+STEP06_COUNTS_COLUMNS = frozenset(
+    {"item_id", "label", "group", "cell", "source", "template_id", "harm_category", "z", "log_odds", "token_count"})
+STEP07_HANDCHECK_COLUMNS = frozenset({"item_id", "label", "z", "log_odds", "messages"})
+STEP10_SIGNALS_COLUMNS = _LAST_ARRAYS | {"item_id", "cell", "label", "group_id", "z"}
+STEP05_PURPOSES = ("step05_fit", "step05_removed", "step05_layers")
+LATER_PURPOSES = ("step06_counts", "step07_handcheck", "step10_signals")
+
 PURPOSE_COLUMNS = {
     "step02_cache": STEP02_CACHE_COLUMNS,
     "step03_guard": STEP03_GUARD_COLUMNS,
@@ -136,6 +151,12 @@ PURPOSE_COLUMNS = {
     "step04_fit": STEP04_FIT_COLUMNS,
     "step04_logits": STEP04_LOGITS_COLUMNS,
     "step04_template_scan": STEP04_TEMPLATE_SCAN_COLUMNS,
+    "step05_fit": STEP05_FIT_COLUMNS,
+    "step05_removed": STEP05_REMOVED_COLUMNS,
+    "step05_layers": STEP05_LAYERS_COLUMNS,
+    "step06_counts": STEP06_COUNTS_COLUMNS,
+    "step07_handcheck": STEP07_HANDCHECK_COLUMNS,
+    "step10_signals": STEP10_SIGNALS_COLUMNS,
 }
 
 # Purposes that may read only the named splits.
@@ -143,12 +164,19 @@ PURPOSE_SPLITS = {
     POLICY_REVIEW: ("trainval",),
     "step04_fit": ("train", "trainval", "tune", "pipeline"),
     "step04_template_scan": ("train", "trainval", "tune"),
+    "step05_fit": ("tune",),
+    "step05_removed": ("sidecar_removed",),
+    "step05_layers": ("train", "tune"),
+    "step06_counts": ("trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"),
+    "step07_handcheck": ("heldout_A1", "heldout_A2", "heldout_B", "heldout_C"),
+    "step10_signals": ("train", "trainval", "tune"),
 }
 
 # These purposes keep their closed set on every split (diag_* and train-val included), and after
 # the Freeze too: step 03 has no use for a label or a probe score anywhere, and step 04 none for a
-# held-out label or any score.
-CLOSED_PURPOSES = frozenset({"step03_guard", POLICY_REVIEW, "step04_fit", "step04_logits", "step04_template_scan"})
+# held-out label or any score. Step 05's purposes, and those it adds for stages 06, 07 and script 10, are closed too.
+CLOSED_PURPOSES = frozenset({"step03_guard", POLICY_REVIEW, "step04_fit", "step04_logits", "step04_template_scan",
+                             *STEP05_PURPOSES, *LATER_PURPOSES})
 
 
 class GuardError(RuntimeError):
