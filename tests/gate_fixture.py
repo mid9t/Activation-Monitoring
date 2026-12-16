@@ -148,3 +148,29 @@ def commit_code(fx: SimpleNamespace, message: str = "code") -> str:
     git(fx.repo, "add", "-A")
     git(fx.repo, "commit", "-q", "-m", message)
     return git(fx.repo, "rev-parse", "HEAD").strip()
+
+
+def fit_store(fx: SimpleNamespace) -> SimpleNamespace:
+    """Stage 05 run on the fixture, as after STOP N: the first amendment, the store, the second amendment pinning
+    its thresholds.json, prereg/freeze.json, and fx.gate with the thresholds block filled."""
+    from amon.cascade.stage import run_stage
+    from amon.cascade.store import read_thresholds
+    from amon.config import load_config
+
+    k = fx.tcfg["budget"]["expected_k"]
+    amendments = fx.repo / "prereg" / "amendments"
+    (amendments / "2026-12-16-step05.md").write_text(f"# Amendment\n\n```text\nN = {fx.tcfg['pool']['rows']}\nk at 5% = {k[5]}\nk at 10% = {k[10]}\n```\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "step 05 amendment")
+    real = load_config("gate1.yaml")
+    gate = {"weights": real["weights"], "budgets": real["budgets"], "bootstrap": {**real["bootstrap"], "B": 20},
+            "handcheck": real["handcheck"], "thresholds": {name: "TBD" for name in ("tau_llm", "t0", "t1", "t_star", "t0_10", "t1_10", "sha256")}}
+    run_stage(repo=fx.repo, paths=fx.paths, cfg=fx.tcfg, gate=gate, probe_cfg=fx.cfg,
+              state={"commit": git(fx.repo, "rev-parse", "HEAD").strip(), "dirty": False}, log=lambda line: None)
+    digest = sha256_file(fx.paths.store_dir / "thresholds.json")
+    (amendments / "2026-12-17-step05-thresholds.md").write_text(f"# Amendment\n\n```text\n{digest}  thresholds.json\n```\n")
+    (fx.repo / "prereg" / "freeze.json").write_text("{}\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "thresholds pinned, freeze")
+    fx.gate = {**gate, "thresholds": {**read_thresholds(fx.paths.store_dir / "thresholds.json"), "sha256": digest}}
+    return fx
