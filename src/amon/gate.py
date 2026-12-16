@@ -6,30 +6,48 @@ import numpy as np
 
 from amon.cascade.headroom import headroom_counts
 from amon.cascade.metric import item_costs, weighted_error
-from amon.cascade.thresholds import cascade_predict, fit_band, fit_llm_threshold, fit_single_threshold, llm_predict
+from amon.cascade.thresholds import fit_band, fit_llm_threshold, fit_single_threshold, llm_predict
 from amon.guard import guard_read
 from amon.stats.bootstrap import paired_bootstrap, percentile_interval
 
 
 def fit_thresholds(z, log_odds, y, groups, weights: dict, budgets: list[float]) -> dict:
-    """Fit tau_llm, the bands, then t_star. Order is fixed."""
+    """Fit tau_llm, the band at each budget, then t_star: memo section 8's order, which never changes.
+
+    The 5% band decides and the 10% band is reported. Returns the six thresholds, the order the fits ran in, and
+    k, the realized deferral and its share at each budget, keyed by whole percent."""
+    from amon.cascade.config import whole_percent
+    from amon.cascade.thresholds import budget_k
+
+    z = np.asarray(z, dtype=np.float64)
     costs = item_costs(groups, weights)
+    order = ["tau_llm"]
     tau = fit_llm_threshold(log_odds, y, costs)
     llm = llm_predict(log_odds, tau)
-    bands = {float(budget): fit_band(z, llm, y, costs, float(budget)) for budget in budgets}
+    bands = {}
+    for budget in budgets:
+        percent = whole_percent(budget)
+        bands[percent] = fit_band(z, llm, y, costs, float(budget))
+        order.append(f"band_{percent}")
+    if sorted(bands) != [5, 10]:
+        raise ValueError(f"Gate 1 fits bands at 5% and 10%, not at {sorted(bands)}%")
     t_star = fit_single_threshold(z, y, costs)
-    primary = bands[0.05]
-    pred = cascade_predict(z, llm, primary[0], primary[1])
+    order.append("t_star")
     n = len(z)
-    realized = float(np.mean((z > primary[0]) & (z < primary[1]))) if n else 0.0
+    deferral = {}
+    for percent, (t0, t1) in bands.items():
+        deferred = int(np.sum((z > t0) & (z < t1)))
+        deferral[str(percent)] = {"k": budget_k(percent, n), "deferred": deferred, "share": deferred / n if n else 0.0}
     return {
         "tau_llm": tau,
-        "t0": primary[0],
-        "t1": primary[1],
+        "t0": bands[5][0],
+        "t1": bands[5][1],
         "t_star": t_star,
-        "t0_10": bands[0.10][0],
-        "t1_10": bands[0.10][1],
-        "realized_tune_deferral": realized,
+        "t0_10": bands[10][0],
+        "t1_10": bands[10][1],
+        "realized_tune_deferral": deferral["5"]["share"],
+        "deferral": deferral,
+        "order": order,
         "llm_pred": llm,
         "costs": costs,
     }
