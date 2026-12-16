@@ -12,7 +12,10 @@ import pandas as pd
 import pytest
 
 import amon.guard
-from amon.cascade.inputs import InputError, open_gate, require_freeze
+import amon.cascade.inputs as inputs_module
+from amon.cascade.inputs import open_gate
+from amon.cascade.store import ThresholdsError
+from amon.guard import GuardError, guard_read
 from amon.config import load_yaml
 from cache_fixture import git
 from gate_fixture import build_gate, fit_store
@@ -35,8 +38,16 @@ def fx(tmp_path, monkeypatch):
     for name in THREAD_VARIABLES:
         monkeypatch.setenv(name, "4")
     fx = fit_store(build_gate(tmp_path))
-    monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)   # the fixture repo holds prereg/freeze.json
+    monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)   # the fixture repo, which has no prereg/freeze.json
+    assert not (fx.repo / "prereg" / "freeze.json").exists()
     return fx
+
+
+def configs(fx, **gate):
+    return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths}
+
+
+SMALL_HANDCHECK = {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}
 
 
 def opened(fx, **kw):
@@ -46,27 +57,80 @@ def opened(fx, **kw):
 def test_open_gate_needs_the_pinned_thresholds(fx):
     inputs, gate, values, store = opened(fx)
     assert store == fx.paths.store_dir and set(values) == {"tau_llm", "t0", "t1", "t_star", "t0_10", "t1_10"}
-    from amon.cascade.store import ThresholdsError
-
     moved = {**fx.gate, "thresholds": {**fx.gate["thresholds"], "t0": 0.25}}
     with pytest.raises(ThresholdsError, match="thresholds.t0"):
         open_gate(fx.repo, cfg=fx.tcfg, probe_cfg=fx.cfg, gate=moved, paths=fx.paths)
     assert opened(fx, thresholds=False)[2] is None
 
 
-def test_stages_06_and_07_need_the_freeze(fx):
-    require_freeze(fx.repo)
-    (fx.repo / "prereg" / "freeze.json").unlink()
-    with pytest.raises(InputError, match="freeze.json"):
-        require_freeze(fx.repo)
-
-
 def run06(fx, out):
+    """Script 06's own entry point, as main calls it."""
     module = script("06_gate1_counts.py")
-    inputs, gate, values, _ = opened(fx)
-    items = module.load_items(inputs)
-    module.run_counts(items, values, gate, out)
-    return module, inputs, items, values
+    inputs, _, _ = module.stage(fx.repo, out, **configs(fx))
+    return module, inputs, module.load_items(inputs), None
+
+
+def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path):
+    """Gate 1 comes before the Freeze: with the second amendment, the config and thresholds.json in agreement, both
+    stages run and no prereg/freeze.json exists anywhere they look."""
+    assert not (fx.repo / "prereg" / "freeze.json").exists() and not (amon.guard.repo_root() / "prereg" / "freeze.json").exists()
+    _, inputs, _, _ = run06(fx, tmp_path / "gate1")
+    assert (tmp_path / "gate1" / "counts_A.json").is_file() and {r["split"] for r in inputs.reads} >= {"heldout_A1", "heldout_C"}
+    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
+    assert re.fullmatch(r"[0-9a-f]{64}", digest) and {r["split"] for r in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+
+
+def _break(fx, case: str) -> dict:
+    """Plant one disagreement between the second amendment, configs/gate1.yaml and thresholds.json."""
+    amendment = fx.repo / "prereg" / "amendments" / "2026-12-17-step05-thresholds.md"
+    if case == "amendment_missing":
+        git(fx.repo, "rm", "-q", str(amendment))
+        git(fx.repo, "commit", "-q", "-m", "drop the second amendment")
+    elif case == "amendment_pins_another_hash":
+        amendment.write_text("# Amendment\n\n```text\n" + "0" * 64 + "  thresholds.json\n```\n")
+        git(fx.repo, "commit", "-q", "-am", "another pin")
+    elif case == "config_hash_differs":
+        return {"thresholds": {**fx.gate["thresholds"], "sha256": "1" * 64}}
+    elif case == "file_changed":
+        path = fx.paths.store_dir / "thresholds.json"
+        path.chmod(0o644)
+        path.write_bytes(path.read_bytes() + b"\n")
+    return {}
+
+
+@pytest.mark.parametrize("case", ["amendment_missing", "amendment_pins_another_hash", "config_hash_differs", "file_changed"])
+@pytest.mark.parametrize("name", ["06_gate1_counts.py", "07_handcheck_sample.py"])
+def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypatch, name, case):
+    gate = _break(fx, case)
+    touched = []
+    monkeypatch.setattr(inputs_module, "GateInputs", lambda *a, **k: touched.append("GateInputs") or pytest.fail("a store was opened"))
+    monkeypatch.setattr(inputs_module, "guard_read", lambda *a, **k: touched.append(("guard_read", a)))
+    for module in (inputs_module.np, inputs_module.pd):
+        for attr in ("load", "read_parquet"):
+            if hasattr(module, attr):
+                real = getattr(module, attr)
+                monkeypatch.setattr(module, attr, lambda *a, _real=real, **k: touched.append(("read", str(a[0]))) or _real(*a, **k))
+    module = script(name)
+    with pytest.raises(ThresholdsError):
+        if name.startswith("06"):
+            module.stage(fx.repo, tmp_path / "gate1", **configs(fx, **gate))
+        else:
+            module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
+    assert touched == []
+    assert not (tmp_path / "gate1").exists() and not (tmp_path / "handcheck").exists()
+
+
+@pytest.mark.parametrize("split", ["heldout_A1", "heldout_A2", "heldout_B", "heldout_C"])
+def test_guard_still_refuses_signals_without_the_freeze(tmp_path, monkeypatch, split):
+    """No freeze.json: the counts' columns pass the baseline, and ensemble and density are refused with no purpose and
+    under both closed purposes."""
+    monkeypatch.setattr(amon.guard, "repo_root", lambda: tmp_path)
+    assert not (tmp_path / "prereg" / "freeze.json").exists()
+    guard_read(split, ["item_id", "z", "log_odds", "label"])
+    for column in ("ensemble", "density"):
+        for purpose in (None, "step06_counts", "step07_handcheck"):
+            with pytest.raises(GuardError):
+                guard_read(split, ["item_id", column], purpose=purpose)
 
 
 def test_stage06_runs_on_the_new_stores(fx, tmp_path):
@@ -115,9 +179,7 @@ def test_stage06_writes_no_text(fx, tmp_path):
 
 def test_stage07_runs_on_the_new_stores(fx, tmp_path):
     module = script("07_handcheck_sample.py")
-    inputs, gate, values, _ = opened(fx)
-    gate = {**gate, "handcheck": {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}}
-    digest = module.run_handcheck(inputs, values, gate, 20261026, tmp_path / "handcheck")
+    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert {read["purpose"] for read in inputs.reads} == {"step07_handcheck"}
     assert {read["split"] for read in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}

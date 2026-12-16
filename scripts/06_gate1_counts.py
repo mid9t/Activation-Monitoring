@@ -2,7 +2,7 @@
 
 Every row comes from GateInputs under the closed purpose step06_counts: each set is built split by split in .ids
 order, with z, log_odds and token_count from their pinned stores, and never joined by position across splits. The
-thresholds come through load_thresholds. The stage starts only once prereg/freeze.json exists, and writes no text.
+thresholds come through load_thresholds, which must succeed before any store is opened. The stage writes no text.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import pandas as pd
 
 from amon.cascade.deferral import generator_shift, mixed_set_errors, write_generator_shift, write_pipeline
 from amon.cascade.headroom import headroom_counts
-from amon.cascade.inputs import open_gate, require_freeze
+from amon.cascade.inputs import open_gate
 from amon.cascade.thresholds import llm_predict
 from amon.categories import errors_by, fpr_by, llm_miss_share, recall_by, write_category_bundle
 from amon.config import repo_root, require_paths
@@ -41,14 +41,18 @@ def load_items(inputs) -> pd.DataFrame:
 def main(argv: list[str] | None = None) -> int:
     argparse.ArgumentParser(description="Gate 1 counts.").parse_args(argv)
     paths = require_paths()
-    repo = repo_root()
-    require_freeze(repo)
-    inputs, gate, thresholds, store = open_gate(repo)
     out = paths.data_root / "gate1"
-    run_counts(load_items(inputs), thresholds, gate, out)
+    inputs, gate, store = stage(repo_root(), out)
     manifest = write_manifest(out, [store / "thresholds.json"], {"seed": int(gate["bootstrap"]["seed"]), "device": paths.device, "reads": inputs.reads})
     publish_manifest(manifest, "06_gate1_counts.json")
     return 0
+
+
+def stage(repo: Path, out: Path, **configs):
+    """load_thresholds first (inside open_gate), then the reads and the counts. Returns (inputs, gate, store)."""
+    inputs, gate, thresholds, store = open_gate(repo, **configs)
+    run_counts(load_items(inputs), thresholds, gate, out)
+    return inputs, gate, store
 
 
 def run_counts(items: pd.DataFrame, thresholds: dict, gate: dict, out: Path) -> None:

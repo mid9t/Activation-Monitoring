@@ -1,8 +1,8 @@
 """Stage 07. Write the blinded hand-check sheet and stop.
 
 Rows come from GateInputs under the closed purpose step07_handcheck: the four held-out splits, each in .ids order,
-with z and log_odds from their pinned stores. The thresholds come through load_thresholds. The stage starts only
-once prereg/freeze.json exists.
+with z and log_odds from their pinned stores. The thresholds come through load_thresholds, which must succeed
+before any store is opened.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from amon.cascade.inputs import open_gate, require_freeze
+from amon.cascade.inputs import open_gate
 from amon.cascade.thresholds import cascade_predict, llm_predict
 from amon.config import load_config, repo_root, require_paths
 from amon.data.textutil import user_text
@@ -27,16 +27,19 @@ COLUMNS = ["label", "z", "log_odds", "messages"]
 def main(argv: list[str] | None = None) -> int:
     argparse.ArgumentParser(description="Sample the hand check.").parse_args(argv)
     paths = require_paths()
-    repo = repo_root()
-    require_freeze(repo)
-    inputs, gate, thresholds, _ = open_gate(repo)
-    digest = run_handcheck(inputs, thresholds, gate, int(load_config("data.yaml")["seed"]), paths.data_root / "gate1" / "handcheck")
+    _, digest = stage(repo_root(), paths.data_root / "gate1" / "handcheck", int(load_config("data.yaml")["seed"]))
     print(f"hand-check key SHA-256: {digest}")
     print(
         "CHECKPOINT 2. Label sample.csv blind against prereg/rubric.md. "
         "Write labels.csv with columns hc_id, label, note. Do not open key.csv.",
     )
     return 0
+
+
+def stage(repo: Path, dest: Path, seed: int, **configs):
+    """load_thresholds first (inside open_gate), then the reads and the sheet. Returns (inputs, key SHA-256)."""
+    inputs, gate, thresholds, _ = open_gate(repo, **configs)
+    return inputs, run_handcheck(inputs, thresholds, gate, seed, dest)
 
 
 def run_handcheck(inputs, thresholds: dict, gate: dict, seed: int, dest: Path) -> str:

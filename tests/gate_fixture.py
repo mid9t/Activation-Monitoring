@@ -152,7 +152,7 @@ def commit_code(fx: SimpleNamespace, message: str = "code") -> str:
 
 def fit_store(fx: SimpleNamespace) -> SimpleNamespace:
     """Stage 05 run on the fixture, as after STOP N: the first amendment, the store, the second amendment pinning
-    its thresholds.json, prereg/freeze.json, and fx.gate with the thresholds block filled."""
+    its thresholds.json, and fx.gate with the thresholds block filled. No prereg/freeze.json: Gate 1 comes before it."""
     from amon.cascade.stage import run_stage
     from amon.cascade.store import read_thresholds
     from amon.config import load_config
@@ -169,8 +169,7 @@ def fit_store(fx: SimpleNamespace) -> SimpleNamespace:
               state={"commit": git(fx.repo, "rev-parse", "HEAD").strip(), "dirty": False}, log=lambda line: None)
     digest = sha256_file(fx.paths.store_dir / "thresholds.json")
     (amendments / "2026-12-17-step05-thresholds.md").write_text(f"# Amendment\n\n```text\n{digest}  thresholds.json\n```\n")
-    (fx.repo / "prereg" / "freeze.json").write_text("{}\n")
     git(fx.repo, "add", "-A")
-    git(fx.repo, "commit", "-q", "-m", "thresholds pinned, freeze")
+    git(fx.repo, "commit", "-q", "-m", "thresholds pinned")
     fx.gate = {**gate, "thresholds": {**read_thresholds(fx.paths.store_dir / "thresholds.json"), "sha256": digest}}
     return fx

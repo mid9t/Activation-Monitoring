@@ -275,17 +275,13 @@ class GateInputs:
 # --- opening for stages 06 and 07 and script 10 -------------------------------------------------------------
 
 
-def require_freeze(repo: Path) -> None:
-    """Stages 06 and 07 read held-out z and log_odds under closed purposes, which guard_read allows with or without
-    the Freeze. The stages themselves start only once prereg/freeze.json exists, as the baseline guard required."""
-    if not (Path(repo) / "prereg" / "freeze.json").is_file():
-        raise InputError("prereg/freeze.json does not exist; held-out scores are read only after the Freeze")
-
-
 def open_gate(repo: Path, *, thresholds: bool = True, cfg: dict | None = None, probe_cfg: dict | None = None,
               gate: dict | None = None, paths: ThresholdPaths | None = None):
     """GateInputs on the pinned stores, configs/gate1.yaml, and (unless told not to) the thresholds through
-    load_thresholds. Returns (inputs, gate, thresholds or None, the thresholds store)."""
+    load_thresholds. Returns (inputs, gate, thresholds or None, the thresholds store).
+
+    load_thresholds is the lock for stages 06 and 07: it runs first, and GateInputs is built only once it has
+    succeeded, so a missing second amendment or a hash that differs stops the stage before any store is opened."""
     from amon.cache.config import MEMO_PATH, memo_hashes, tagged_file
     from amon.cascade.config import load_thresholds_config, threshold_paths
     from amon.cascade.store import load_thresholds
@@ -298,4 +294,5 @@ def open_gate(repo: Path, *, thresholds: bool = True, cfg: dict | None = None, p
     paths = paths if paths is not None else threshold_paths(cfg)
     memo = memo_hashes(tagged_file(MEMO_PATH, repo))
     values = load_thresholds(paths.store_dir, repo=repo, gate=gate) if thresholds else None
-    return GateInputs(cfg, probe_cfg, paths, memo), gate, values, paths.store_dir
+    inputs = GateInputs(cfg, probe_cfg, paths, memo)
+    return inputs, gate, values, paths.store_dir
