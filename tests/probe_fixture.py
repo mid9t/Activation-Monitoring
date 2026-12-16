@@ -85,7 +85,8 @@ def memo_text(processed: Path, spec) -> str:
         "- The C grid is {1e-4, 3e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1}.\n- Selection uses 5-fold GroupKFold on train only.\n"
         "- Step 1 picks the layer at C = 1e-3. Step 2 picks C at that layer.\n- prefer layer 16, then the smallest C.\n\n"
         "## 17. Hashes, seeds and revisions\n\n- Data seed and hand-check sampling seed: `20261026`\n"
-        f"- Stage 01 build commit: `{BUILD}` (`dirty: false`)\n- `items.parquet` SHA-256: `{sha256_file(processed / 'items.parquet')}`\n\n"
+        f"- Stage 01 build commit: `{BUILD}` (`dirty: false`)\n- `items.parquet` SHA-256: `{sha256_file(processed / 'items.parquet')}`\n"
+        "- Bootstrap seed: `1`, with B = 20\n\n"
         f"{hashes}\n## 18. Limitations\n"
     )
 
