@@ -26,9 +26,21 @@ def test_thresholds_config_matches_memo():
     assert sum(cfg["removed"]["tune_cell_rows"].values()) == 11708
 
 
-def test_gate1_thresholds_block_is_tbd_with_a_hash_slot():
+def test_gate1_thresholds_block_matches_the_second_amendment():
+    """After STOP N the block holds the six values and thresholds.json's hash. It must equal the committed second
+    amendment: its pin, and the hexadecimal form of each value in its table, bit for bit. Reads git only, no data."""
+    import re
+
+    from amon.cascade.store import second_amendment
+    from amon.config import repo_root
+
     block = load_config("gate1.yaml")["thresholds"]
-    assert block == {name: "TBD" for name in ("tau_llm", "t0", "t1", "t_star", "t0_10", "t1_10", "sha256")}
+    amendment = second_amendment(repo_root())
+    assert amendment is not None and block["sha256"] == amendment["sha256"]
+    table = dict(re.findall(r"^\| `(\w+)` \| [^|]+ \| `[^`]+` \| `([-+0-9a-fxp.]+)` \|$", amendment["text"], re.M))
+    assert set(table) == {"tau_llm", "t0", "t1", "t_star", "t0_10", "t1_10"}
+    for name, hexed in table.items():
+        assert isinstance(block[name], float) and block[name].hex() == float.fromhex(hexed).hex(), name
 
 
 def test_length_bin_edges_are_fixed():

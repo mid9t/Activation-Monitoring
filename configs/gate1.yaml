@@ -5,4 +5,4 @@ bootstrap: {B: 2000, seed: 1, ci: 0.95, cluster_A1: template_id}
 handcheck: {n_F: 30, n_U: 20, n_decoys: 15, min_per_shift: 3, kill_if_mislabeled_over: 15}
 materiality_min_swap_frac: 0.10
 budget_confound_ratio: 1.5
-thresholds: {tau_llm: TBD, t0: TBD, t1: TBD, t_star: TBD, t0_10: TBD, t1_10: TBD, sha256: TBD}
+thresholds: {tau_llm: 3.7296380819752812, t0: -1.3249028055196854, t1: -0.7866754918618367, t_star: -0.7867545857587466, t0_10: -1.7815476574583249, t1_10: -0.7866754918618367, sha256: "99afb44fd3703c9a3547c317889138b51f34700396cf3edfab3f23ebc62209b9"}
