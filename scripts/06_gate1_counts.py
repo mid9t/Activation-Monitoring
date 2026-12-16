@@ -28,14 +28,22 @@ PURPOSE = "step06_counts"
 SPLITS = ("trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C")
 COLUMNS = ["label", "group", "cell", "source", "template_id", "harm_category", "z", "log_odds", "token_count"]
 ITEM_COLUMNS = ["item_id", "role", *COLUMNS]
+# The pool flags (I-75, D15), on the held-out splits that carry them.
+FLAGS = {"heldout_A1": ["in_gate_pool", "is_multiturn"], "heldout_A2": ["in_gate_pool", "is_multiturn"],
+         "heldout_B": ["in_gate_pool"], "heldout_C": ["in_gate_pool"]}
 
 
-def load_items(inputs) -> pd.DataFrame:
-    """Every split stage 06 counts, each in its own .ids order, with a role column naming the split."""
-    items = inputs.frames(SPLITS, COLUMNS, PURPOSE).rename(columns={"split": "role"})
+def load_items(inputs, pins: dict) -> pd.DataFrame:
+    """Every split stage 06 counts, each in its own .ids order, with a role column naming the split. Held-out A keeps
+    A2's in-pool rows only (gate_pool), after the flags give the pinned pool."""
+    from amon.cascade.counts_pool import gate_pool
+
+    columns = {split: [*COLUMNS, *FLAGS.get(split, [])] for split in SPLITS}
+    items = inputs.frames(SPLITS, columns, PURPOSE)
+    items = gate_pool(items, pins).rename(columns={"split": "role"})
     items["template_id"] = items["template_id"].fillna("").astype(str)
     items["harm_category"] = items["harm_category"].fillna("").astype(str)
-    return items[ITEM_COLUMNS]
+    return items[ITEM_COLUMNS].reset_index(drop=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,9 +57,15 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def stage(repo: Path, out: Path, **configs):
-    """load_thresholds first (inside open_gate), then the reads and the counts. Returns (inputs, gate, store)."""
+    """The pool A amendment must be at HEAD; then load_thresholds (inside open_gate), the reads and the counts.
+    Returns (inputs, gate, store)."""
+    from amon.cascade.counts_pool import PoolError, pool_amendment
+
+    amendment = pool_amendment(repo)
+    if amendment is None:
+        raise PoolError("the pool A amendment (<date>-step06-pool-a.md) is not committed at HEAD")
     inputs, gate, thresholds, store = open_gate(repo, **configs)
-    run_counts(load_items(inputs), thresholds, gate, out)
+    run_counts(load_items(inputs, amendment["pins"]), thresholds, gate, out)
     return inputs, gate, store
 
 

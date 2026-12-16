@@ -219,4 +219,25 @@ def fit_store(fx: SimpleNamespace) -> SimpleNamespace:
     git(fx.repo, "add", "-A")
     git(fx.repo, "commit", "-q", "-m", "thresholds pinned")
     fx.gate = {**gate, "thresholds": {**read_thresholds(fx.paths.store_dir / "thresholds.json"), "sha256": digest}}
+    commit_pool_amendment(fx)
     return fx
+
+
+def pool_pins(fx: SimpleNamespace) -> dict:
+    """The fixture's pool: every A1 row, and the A2 rows outside the multi-turn cell."""
+    a2 = {cell: n for cell, _, _, _, n in fx.spec["heldout_A2"]}
+    a1 = fx.size["heldout_A1"]
+    a2_out = a2[A2_MULTITURN_CELL]
+    a2_in = sum(a2.values()) - a2_out
+    return {"a1_in": a1, "a2_in": a2_in, "a2_out": a2_out, "a": a1 + a2_in}
+
+
+def commit_pool_amendment(fx: SimpleNamespace) -> None:
+    """The pool A amendment with the fixture's counts in its pin block, as 75fb26a committed the real one."""
+    pins = pool_pins(fx)
+    (fx.repo / "prereg" / "amendments" / "2026-12-16-step06-pool-a.md").write_text(
+        "# Amendment 2026-12-16: which A2 rows enter held-out A (I-75)\n\n```text\n"
+        f"A1 in pool = {pins['a1_in']}\nA2 in pool = {pins['a2_in']}\nA2 out of pool = {pins['a2_out']}\nA = {pins['a']}\n```\n")
+    git(fx.repo, "add", "-A")
+    git(fx.repo, "commit", "-q", "-m", "pool A amendment")
+    fx.pool_pins = pins

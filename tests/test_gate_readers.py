@@ -44,7 +44,7 @@ def fx(tmp_path, monkeypatch):
 
 
 def configs(fx, **gate):
-    return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths}
+    return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths, "language": fx.language}
 
 
 SMALL_HANDCHECK = {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}
@@ -67,7 +67,7 @@ def run06(fx, out):
     """Script 06's own entry point, as main calls it."""
     module = script("06_gate1_counts.py")
     inputs, _, _ = module.stage(fx.repo, out, **configs(fx))
-    return module, inputs, module.load_items(inputs), None
+    return module, inputs, module.load_items(inputs, fx.pool_pins), None
 
 
 def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path):
@@ -142,8 +142,15 @@ def test_stage06_runs_on_the_new_stores(fx, tmp_path):
     assert set(condition["sets"]) == {"tune_adversarial", "A", "B", "C"}
     assert {read["purpose"] for read in inputs.reads} == {"step06_counts"}
     assert {read["split"] for read in inputs.reads} == {"trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+    in_pool = _in_pool(fx)
     assert items["role"].tolist() == [split for split in ("trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C")
-                                      for _ in inputs.ids(split)]
+                                      for item in inputs.ids(split) if split != "heldout_A2" or item in in_pool]
+
+
+def _in_pool(fx) -> set:
+    """heldout_A2's rows in the gate pool (I-75): the single-turn rows."""
+    items = pd.read_parquet(fx.processed / "items.parquet", columns=["item_id", "in_gate_pool"])
+    return set(items.loc[items["in_gate_pool"].astype(bool), "item_id"])
 
 
 def test_stage06_item_table_matches_a_lookup_by_item(fx, tmp_path):
@@ -159,7 +166,7 @@ def test_stage06_item_table_matches_a_lookup_by_item(fx, tmp_path):
         tokens = pd.read_parquet(fx.paths.cache_dir / split / "meta.parquet").set_index("item_id")["token_count"]
         items = pd.read_parquet(fx.processed / "items.parquet").set_index("item_id")
         part = table.loc[table["role"] == split]
-        assert part["item_id"].tolist() == ids
+        assert part["item_id"].tolist() == [item for item in ids if split != "heldout_A2" or item in _in_pool(fx)]
         for row in part.itertuples():
             assert row.z == z[row.item_id] and row.log_odds == scores[row.item_id] and row.token_count == tokens[row.item_id]
             assert row.label == items.loc[row.item_id, "label"] and row.cell == items.loc[row.item_id, "cell"]
