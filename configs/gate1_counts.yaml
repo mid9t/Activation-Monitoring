@@ -141,5 +141,5 @@ rehearsal_facts:
 
 # Set by a separate commit after Ryu approves rehearsal.json at STOP Q. Never by a run.
 rehearsal:
-  sha256: TBD
-  commit: TBD
+  sha256: b2fc1728a3872d42fa5cccc0921001546eea9867c937de2fbcf5eddc1760f58d
+  commit: 922dee4882571ec6749a5e6b111e13682d85433f

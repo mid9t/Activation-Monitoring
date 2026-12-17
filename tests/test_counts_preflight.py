@@ -178,7 +178,8 @@ def test_preflight_refuses_a_set_of_the_wrong_size(fx):
 
 def test_preflight_refuses_a_run_without_its_rehearsal(fx):
     commit_rules(fx)
-    assert "rehearsal block is TBD" in " ".join(refused(fx, 7, "run")["checks"][-1]["problems"])
+    tbd = {**fx.ccfg, "rehearsal": {"sha256": "TBD", "commit": "TBD"}}   # the repo's config now holds the approved block
+    assert "rehearsal block is TBD" in " ".join(refused(fx, 7, "run", cfg=tbd)["checks"][-1]["problems"])
     cfg = approve_rehearsal(fx)
     report, _, _ = run(fx, "run", cfg=cfg)
     assert report["pass"] is True and {c["check"] for c in report["checks"]} == set(range(1, 8))
