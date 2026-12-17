@@ -317,7 +317,10 @@ def _checked(store: Path, pin: str) -> None:
 
 
 def load(root: Path, pins: dict[str, str], splits) -> dict[str, pd.DataFrame]:
-    """The frames back from the stores, after every hash in every store matches."""
+    """The frames back from the stores, after every hash in every store matches. Each split's columns, their order
+    and their dtypes are those read_frames gets from GateInputs: item_id, counts_build.COLUMNS[split], then split."""
+    from amon.cascade.counts_build import COLUMNS
+
     root = Path(root)
     for name in STORES:
         _checked(root / name, pins[name])
@@ -335,5 +338,5 @@ def load(root: Path, pins: dict[str, str], splits) -> dict[str, pd.DataFrame]:
         if split == "heldout_C":
             frame["lg_group"] = language.loc[frame["item_id"], "lg_group"].to_numpy()
             frame["language"] = language.loc[frame["item_id"], "language"].to_numpy()
-        frames[split] = frame
+        frames[split] = frame[["item_id", *COLUMNS[split], "split"]]
     return frames

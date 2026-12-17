@@ -177,11 +177,129 @@ def test_stop_report_holds_allowed_fields_only():
             sealed_payload("stop_r", {**ok, field: value})
     with pytest.raises(SealError):
         sealed_payload("stop_r", {**ok, "condition_a_verdicts": [{"set": "A", "llm_lower": True, "llm_error": 0.12}]})
-    with pytest.raises(SealError, match="number"):
+    with pytest.raises(SealError, match="check entry holds check, name and pass only"):
         sealed_payload("stop_r", {**ok, "verify": [{"check": 1, "name": "inputs", "pass": True, "count": 0.5}]})
     with pytest.raises(SealError, match="allowlist"):
         sealed_payload("stop_q", {"stage": "rehearse", "llm_error": 0.3})
 
+
+
+# --- the seal's check lists and number paths (STOP Q fix 1, departure 12) ---------------------------------------
+
+STOP_Q_OK = {
+    "stage": "rehearse", "commit": "a" * 40, "code_dirty": False, "pass": True, "heldout_scores_opened": False,
+    "checks": [{"check": 1, "name": "tree_and_outputs", "pass": True}, {"check": 5, "name": "pool", "pass": True}],
+    "parts": {"synthetic": {"checks": [{"check": "planted_counts", "pass": True}, {"check": "store_recount", "pass": True}], "pass": True},
+              "tune_side": {"checks": [{"check": "known_facts", "pass": True}], "pass": True}},
+    "pool": {"a1_in": 20000, "a2_in": 877, "a2_out": 449, "a": 20877, "heldout_B_true": 0, "heldout_C_true": 0},
+    "row_counts": {"tune": 87114, "heldout_B": 20224},
+    "timings": {"synthetic": {"synthetic_build": 1.5}, "tune_side": {"tune_read": 2.0}},
+    "memory": {"peak_rss_mb": 900.5, "second_process_peak_mb": 800.0},
+    "projection": {"full_run_seconds": 60.0, "basis": "part 1 at the study's size with its second process, plus part 2's reads"},
+    "reads": [{"split": "heldout_A2", "columns": ["in_gate_pool", "is_multiturn", "item_id"], "purpose": "step06_counts"}],
+    "hashes": {"rehearsal.json": "c" * 64}, "rehearsal_sha256": "c" * 64, "rehearsed_commit": "a" * 40,
+    "rules_amendment": "d" * 40, "pool_amendment": "e" * 40, "started": "2026-12-17T00:00:00.5+00:00",
+    "ended": "2026-12-17T00:10:00+00:00", "seconds": 600.0, "machine": {"platform": "macOS-arm64", "python": "3.12.1"},
+}
+STOP_R_OK = {
+    "stage": "run", "commit": "a" * 40, "code_dirty": False, "pass": True, "condition_a_pass": True, "deff_below_one": False,
+    "condition_a_verdicts": [{"set": "A", "llm_lower": True}, {"set": "tune_adversarial", "llm_lower": False}],
+    "verify": [{"check": 1, "name": "inputs", "pass": True}, {"check": 16, "name": "seal_and_manifest", "pass": True}],
+    "failed_checks": [], "hashes": {"counts/sha256.txt": "b" * 64}, "store_sha256_txt": "b" * 64,
+    "marker": "/data/reports/step06/run_started.json", "seconds": 12.5,
+}
+BAD_ENTRIES = {
+    "count": {"check": 1, "name": "pool", "pass": True, "count": 210},
+    "rows": {"check": 1, "name": "pool", "pass": True, "rows": 210},
+    "file": {"check": 1, "name": "pool", "pass": True, "file": "counts_A.json"},
+    "nested": {"check": 1, "name": "pool", "pass": {"F": 210}},
+    "number_name": {"check": 1, "name": 210, "pass": True},
+    "unlisted_name": {"check": 1, "name": "F_is_210", "pass": True},
+    "unlisted_string_check": {"check": "F_is_210", "pass": True},
+    "float_check": {"check": 0.21, "pass": True},
+    "bool_check": {"check": True, "pass": True},
+    "string_pass": {"check": 1, "pass": "210"},
+}
+
+
+def _check_list_places(kind):
+    """Every place a check list may sit in this kind of stop payload."""
+    if kind == "stop_q":
+        return [("checks",), ("parts", "synthetic", "checks"), ("parts", "tune_side", "checks")]
+    return [("verify",)]
+
+
+def _with(payload, path, value):
+    out = json.loads(json.dumps(payload))
+    node = out
+    for key in path[:-1]:
+        node = node[key]
+    node[path[-1]] = value
+    return out
+
+
+@pytest.mark.parametrize("kind", ["stop_q", "stop_r"])
+def test_seal_refuses_bad_check_lists(kind):
+    ok = STOP_Q_OK if kind == "stop_q" else STOP_R_OK
+    assert sealed_payload(kind, ok) == json.loads(json.dumps(ok))
+    for path in _check_list_places(kind):
+        with pytest.raises(SealError, match="check entries"):
+            sealed_payload(kind, _with(ok, path, 123))
+        with pytest.raises(SealError):
+            sealed_payload(kind, _with(ok, path, {"check": 1, "name": "pool", "pass": True}))
+        for label, entry in BAD_ENTRIES.items():
+            with pytest.raises(SealError) as error:
+                sealed_payload(kind, _with(ok, path, [entry]))
+            assert "210" not in str(error.value) and "F_is" not in str(error.value), label
+
+
+def test_seal_refuses_check_lists_and_counts_off_their_paths():
+    # "checks" nested where no check list belongs, and "count" or "rows" at any other depth.
+    for path in (("pool", "checks"), ("parts", "synthetic", "rows"), ("parts", "tune_side", "count"), ("pool", "count"),
+                 ("timings", "synthetic", "rows"), ("memory", "count"), ("projection", "rows"), ("machine", "count"),
+                 ("reads",), ("row_counts", "count"), ("hashes", "count")):
+        with pytest.raises(SealError):
+            sealed_payload("stop_q", _with(STOP_Q_OK, path, 210))
+    for path in (("condition_a_verdicts",), ("verify",), ("failed_checks",)):
+        with pytest.raises(SealError):
+            sealed_payload("stop_r", _with(STOP_R_OK, path, [{"count": 210}]))
+    for field in ("count", "rows", "checks"):
+        with pytest.raises(SealError, match="allowlist"):
+            sealed_payload("stop_r", {**STOP_R_OK, field: 210})
+
+
+def test_seal_accepts_numbers_only_at_their_paths():
+    # Numbers stand where the schema expects them; the same number elsewhere is refused.
+    with pytest.raises(SealError):
+        sealed_payload("stop_q", _with(STOP_Q_OK, ("pool", "a"), 0.5))           # pool counts are whole numbers
+    with pytest.raises(SealError):
+        sealed_payload("stop_q", _with(STOP_Q_OK, ("timings", "synthetic", "F"), 1.0))   # unlisted lap
+    with pytest.raises(SealError):
+        sealed_payload("stop_q", _with(STOP_Q_OK, ("projection", "basis"), "F = 210"))
+    with pytest.raises(SealError):
+        sealed_payload("stop_q", _with(STOP_Q_OK, ("stage",), "210"))
+    with pytest.raises(SealError):
+        sealed_payload("stop_q", _with(STOP_Q_OK, ("reads", 0, "columns"), ["z", "F 210"]))
+    with pytest.raises(SealError):
+        sealed_payload("stop_r", _with(STOP_R_OK, ("condition_a_verdicts", 0, "llm_lower"), 1))
+    with pytest.raises(SealError):
+        sealed_payload("stop_r", _with(STOP_R_OK, ("marker",), "210"))
+
+
+def test_check_entries_drop_extra_fields():
+    from amon.cascade.counts_store import check_entries
+
+    entries = [{"check": 5, "name": "pool", "pass": True, "problems": [], "counts": {"a": 20877}}, {"check": "known_facts", "pass": False}]
+    assert check_entries(entries) == [{"check": 5, "name": "pool", "pass": True}, {"check": "known_facts", "pass": False}]
+
+
+def test_check_names_cover_the_code():
+    from amon.cascade import counts_verify
+    from amon.cascade.counts_store import CHECK_NAMES, PREFLIGHT_CHECK_NAMES, SYNTHETIC_STORES, VERIFY_CHECK_NAMES
+    from amon.cascade.counts_synthetic import STORES
+
+    assert tuple(VERIFY_CHECK_NAMES) == tuple(counts_verify.CHECKS) and tuple(SYNTHETIC_STORES) == tuple(STORES)
+    assert len(PREFLIGHT_CHECK_NAMES) == 7 and set(PREFLIGHT_CHECK_NAMES) <= CHECK_NAMES
 
 def test_failed_check_prints_no_value():
     message = seal_message("recount", "verify/report.json")

@@ -29,7 +29,8 @@ import numpy as np
 import pandas as pd
 
 from amon.cascade import counts_build as cb
-from amon.cascade.counts_store import SealError, StoreWriter, json_bytes, publish, scan_for_values, sealed_payload, write_hash_list
+from amon.cascade.counts_store import (SealError, StoreWriter, check_entries, json_bytes, publish, scan_for_values, sealed_payload,
+                                       write_hash_list)
 from amon.provenance import git_state, library_versions, sha256_file
 
 LOG_RE = re.compile(r"^(check|verify) \d+ [a-z_]+: (pass|FAIL)$"
@@ -282,7 +283,7 @@ def part1(work: Path, cfg: dict, thresholds: dict, weights: dict, log) -> tuple[
     condition = json.loads((root / "condition_a.json").read_text())
     stop = {"stage": "run", "commit": "0" * 40, "condition_a_pass": condition["pass"], "deff_below_one": False,
             "condition_a_verdicts": [{"set": name, "llm_lower": row["llm_lower"]} for name, row in condition["sets"].items()],
-            "verify": [{"check": c["check"], "name": c["name"], "pass": c["pass"]} for c in store_checks]}
+            "verify": check_entries(store_checks)}
     sealed = True
     try:
         sealed_payload("stop_r", stop)
@@ -392,9 +393,9 @@ def rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate:
     synthetic_seconds = sum(synthetic_facts["laps"].values())
     report = {
         "stage": "rehearse", "commit": state["commit"], "code_dirty": state["dirty"],
-        "checks": [{"check": c["check"], "name": c["name"], "pass": c["pass"]} for c in preflight["checks"]],
-        "parts": {"synthetic": {"checks": synthetic_checks, "pass": all(c["pass"] for c in synthetic_checks)},
-                  "tune_side": {"checks": tune_checks, "pass": all(c["pass"] for c in tune_checks)}},
+        "checks": check_entries(preflight["checks"]),
+        "parts": {"synthetic": {"checks": check_entries(synthetic_checks), "pass": all(c["pass"] for c in synthetic_checks)},
+                  "tune_side": {"checks": check_entries(tune_checks), "pass": all(c["pass"] for c in tune_checks)}},
         "pool": pool_view,
         "row_counts": {split: len(inputs.ids(split)) for split in (*cb.TUNE_SIDE, *cb.HELD_OUT)},
         "timings": {"synthetic": synthetic_facts["laps"], "tune_side": tune_facts["laps"]},
@@ -523,7 +524,7 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
     lap("verify")
     for check in summary["checks"]:
         log(f"verify {check['check']} {check['name']}: {'pass' if check['pass'] else 'FAIL'}")
-    stop = {**draft, "verify": summary["checks"], "pass": summary["pass"],
+    stop = {**draft, "verify": check_entries(summary["checks"]), "pass": summary["pass"],
             "failed_checks": [c["name"] for c in summary["checks"] if not c["pass"]],
             "marker": str(paths.marker), "rehearsal_sha256": cfg["rehearsal"]["sha256"], "rehearsed_commit": cfg["rehearsal"]["commit"],
             "pool_amendment": amendments["pool_amendment"]["commit"], "rules_amendment": amendments["rules_amendment"]["commit"],

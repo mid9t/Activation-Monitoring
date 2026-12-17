@@ -37,15 +37,33 @@ STOP_R_FIELDS = frozenset({
     "store_sha256_txt", "marker", "rehearsal_sha256", "rehearsed_commit", "rules_amendment", "pool_amendment",
     "thresholds_amendment", "started", "ended", "seconds", "pass", "failed_checks", "machine",
 })
-# Under the allowed top-level fields, only these keys may appear (no rate, count, interval or DEFF value).
-STOP_NESTED = frozenset({
-    "name", "check", "pass", "file", "files", "sha256", "path", "commit", "split", "columns", "purpose", "set",
-    "llm_lower", "a1_in", "a2_in", "a2_out", "a", "heldout_B_true", "heldout_C_true", "rows", "seconds", "peak_rss_mb",
-    "full_run_seconds", "second_process_seconds", "part", "tune_side", "synthetic", "store", "marker", "below_one",
-    "written", "trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C", "count",
-    "sets", "scheme", "process", "checks",
-})
-
+# Every check name the stage can put in a check list (preflight, verify, and both rehearsal parts). A check list
+# entry holds check, name and pass only, or a subset; any name, and any check given as a string, comes from here.
+PREFLIGHT_CHECK_NAMES = ("tree_and_outputs", "prereg_and_amendments", "memo_and_config", "thresholds_and_stores", "pool",
+                         "sets", "approved_rehearsal")
+VERIFY_CHECK_NAMES = ("inputs", "amendments", "rehearsal", "pool", "sets", "recount", "a_against_b", "five_against_ten",
+                      "parts_add_up", "intervals", "deff_and_gain", "side_results", "determinism", "guard", "outputs",
+                      "seal_and_manifest")
+STORE_CHECKS_IN_PART1 = ("sets", "recount", "a_against_b", "five_against_ten", "parts_add_up", "intervals", "deff_and_gain",
+                         "side_results")
+SYNTHETIC_STORES = ("probe", "guard", "items", "language")
+REHEARSAL_CHECK_NAMES = (
+    "planted_counts", "deff_clustered", "deff_even_flagged", "deff_equal_is_one", "fault_multiturn_in_pool", "fault_b_in_pool",
+    *(f"fault_changed_byte_{store}" for store in SYNTHETIC_STORES), *(f"store_{name}" for name in STORE_CHECKS_IN_PART1),
+    "second_process_same_bytes", "seal_allowlist",
+    "known_facts", "second_implementation", "heldout_reads_flags_only", "no_group_id_in_outputs",
+)
+CHECK_NAMES = frozenset({*PREFLIGHT_CHECK_NAMES, *VERIFY_CHECK_NAMES, *REHEARSAL_CHECK_NAMES})
+CHECK_KEYS = ("check", "name", "pass")
+MAX_CHECK_ID = 16
+# Timing laps, by the names the stage gives them; a lap value is seconds.
+LAP_NAMES = frozenset({"synthetic_build", "synthetic_run", "synthetic_second_process", "deff_cases", "synthetic_checks",
+                       "tune_read", "tune_side", "tune_second_process", "tune_checks", "heldout_read", "counts",
+                       "second_process", "verify"})
+SEAL_SPLITS = frozenset({"trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"})
+CONDITION_A_SETS = frozenset({"tune_adversarial", "A", "B", "C"})
+PROJECTION_BASIS = "part 1 at the study's size with its second process, plus part 2's reads"
+POOL_VIEW_KEYS = ("a1_in", "a2_in", "a2_out", "a", "heldout_B_true", "heldout_C_true")
 
 class StoreError(RuntimeError):
     """A file or column is not on the fixed list, a store would be overwritten, or a pin does not hold."""
@@ -239,35 +257,169 @@ def scan_for_values(files: list[Path], values: dict[str, list[str]]) -> list[dic
 # --- the seal ---------------------------------------------------------------------------------------------------
 
 
-def _nested_keys(value) -> set[str]:
-    return keys_anywhere(value)
+def check_entries(checks) -> list[dict]:
+    """A check list as it may leave the seal: each entry cut to check, name and pass. Extra fields (problems, counts,
+    files) are dropped here, before any stop payload is built."""
+    return [{key: entry[key] for key in CHECK_KEYS if key in entry} for entry in checks]
+
+
+_HEX = re.compile(r"[0-9a-f]{7,64}")
+_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?\+00:00")
+_FILE = re.compile(r"[\w./-]+\.(json|npy|parquet|csv|txt|md)")
+_COLUMN = re.compile(r"[a-z][a-z0-9_]*")
+
+
+class _Seal:
+    """Walks one stop payload against its schema. Every refusal names the path, never the value."""
+
+    def __init__(self, kind: str):
+        self.kind = kind
+
+    def no(self, path: str, why: str):
+        raise SealError(f"{self.kind}: {path} {why}")
+
+    # --- leaves ---
+    def boolean(self, path, value):
+        if not isinstance(value, (bool, np.bool_)):
+            self.no(path, "must be true or false")
+
+    def whole(self, path, value):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < 0:
+            self.no(path, "must be a whole number")
+
+    def seconds(self, path, value):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)) \
+                or not math.isfinite(float(value)) or value < 0:
+            self.no(path, "must be a time or memory figure")
+
+    def text(self, path, value, pattern=None, choices=None):
+        if not isinstance(value, str):
+            self.no(path, "must be text")
+        if choices is not None and value not in choices:
+            self.no(path, "is not one of the fixed values")
+        if pattern is not None and not pattern.fullmatch(value):
+            self.no(path, "does not have the expected form")
+
+    def mapping(self, path, value, fields: dict, required=()):
+        """fields: key -> checker(path, value). Any other key is refused."""
+        if not isinstance(value, dict):
+            self.no(path, "must be an object")
+        extra = sorted(set(value) - set(fields))
+        if extra:
+            self.no(path, f"holds keys {extra} that are not on the allowlist")
+        for key in required:
+            if key not in value:
+                self.no(path, f"lacks {key!r}")
+        for key, item in value.items():
+            fields[key](f"{path}.{key}", item)
+
+    def free_map(self, path, value, key_ok, leaf):
+        if not isinstance(value, dict):
+            self.no(path, "must be an object")
+        for key, item in value.items():
+            if not key_ok(str(key)):
+                self.no(path, f"holds key {str(key)!r}, which is not on the allowlist")
+            leaf(f"{path}.{key}", item)
+
+    def listing(self, path, value, leaf):
+        if not isinstance(value, (list, tuple)):
+            self.no(path, "must be a list")
+        for i, item in enumerate(value):
+            leaf(f"{path}[{i}]", item)
+
+    # --- shapes ---
+    def check_list(self, path, value):
+        """A list of entries with keys check, name and pass only (or a subset)."""
+        if not isinstance(value, (list, tuple)):
+            self.no(path, "must be a list of check entries")
+        for i, entry in enumerate(value):
+            where = f"{path}[{i}]"
+            if not isinstance(entry, dict):
+                self.no(where, "must be a check entry")
+            extra = sorted(set(entry) - set(CHECK_KEYS))
+            if extra:
+                self.no(where, f"holds keys {extra}; a check entry holds check, name and pass only")
+            if "pass" in entry:
+                self.boolean(f"{where}.pass", entry["pass"])
+            if "name" in entry:
+                self.text(f"{where}.name", entry["name"], choices=CHECK_NAMES)
+            if "check" in entry:
+                check = entry["check"]
+                if isinstance(check, str):
+                    self.text(f"{where}.check", check, choices=CHECK_NAMES)
+                elif isinstance(check, (bool, np.bool_)) or not isinstance(check, (int, np.integer)) or not 1 <= check <= MAX_CHECK_ID:
+                    self.no(f"{where}.check", f"must be a whole-number id from 1 to {MAX_CHECK_ID} or a listed name")
+
+    def part(self, path, value):
+        self.mapping(path, value, {"checks": self.check_list, "pass": self.boolean})
+
+    def read(self, path, value):
+        self.mapping(path, value, {
+            "split": lambda p, v: self.text(p, v, choices=SEAL_SPLITS),
+            "columns": lambda p, v: self.listing(p, v, lambda q, c: self.text(q, c, pattern=_COLUMN)),
+            "purpose": lambda p, v: self.text(p, v, choices={"step06_counts"}),
+        }, required=("split", "columns", "purpose"))
+
+    def hashes(self, path, value):
+        self.free_map(path, value, lambda k: bool(_FILE.fullmatch(k)), lambda p, v: self.text(p, v, pattern=_HEX))
+
+    def laps(self, path, value):
+        self.free_map(path, value, lambda k: k in LAP_NAMES, self.seconds)
+
+    def common(self) -> dict:
+        hexed = lambda p, v: self.text(p, v, pattern=_HEX)  # noqa: E731
+        when = lambda p, v: self.text(p, v, pattern=_TIME)  # noqa: E731
+        return {
+            "stage": lambda p, v: self.text(p, v, choices={"rehearse", "run"}),
+            "commit": hexed, "code_dirty": self.boolean, "pass": self.boolean, "hashes": self.hashes,
+            "rehearsal_sha256": hexed, "rehearsed_commit": hexed, "rules_amendment": hexed, "pool_amendment": hexed,
+            "started": when, "ended": when, "seconds": self.seconds,
+            "machine": lambda p, v: self.mapping(p, v, {"platform": self.text, "python": self.text}),
+        }
+
+    def stop_q(self) -> dict:
+        return {**self.common(),
+                "checks": self.check_list,
+                "parts": lambda p, v: self.mapping(p, v, {"synthetic": self.part, "tune_side": self.part}),
+                "pool": lambda p, v: self.mapping(p, v, {key: self.whole for key in POOL_VIEW_KEYS}),
+                "row_counts": lambda p, v: self.free_map(p, v, lambda k: k in SEAL_SPLITS, self.whole),
+                "timings": lambda p, v: self.mapping(p, v, {"synthetic": self.laps, "tune_side": self.laps}),
+                "memory": lambda p, v: self.mapping(p, v, {"peak_rss_mb": self.seconds, "second_process_peak_mb": self.seconds}),
+                "projection": lambda p, v: self.mapping(p, v, {"full_run_seconds": self.seconds,
+                                                               "basis": lambda q, b: self.text(q, b, choices={PROJECTION_BASIS})}),
+                "reads": lambda p, v: self.listing(p, v, self.read),
+                "heldout_scores_opened": self.boolean}
+
+    def stop_r(self) -> dict:
+        verdict = lambda p, v: self.mapping(p, v, {  # noqa: E731
+            "set": lambda q, s: self.text(q, s, choices=CONDITION_A_SETS), "llm_lower": self.boolean}, required=("set", "llm_lower"))
+        return {**self.common(),
+                "condition_a_verdicts": lambda p, v: self.listing(p, v, verdict),
+                "condition_a_pass": self.boolean, "verify": self.check_list, "deff_below_one": self.boolean,
+                "store_sha256_txt": lambda p, v: self.text(p, v, pattern=_HEX),
+                "marker": lambda p, v: self.text(p, v, pattern=re.compile(r"[\w./ -]*run_started\.json")),
+                "thresholds_amendment": lambda p, v: self.text(p, v, pattern=_HEX),
+                "failed_checks": lambda p, v: self.listing(p, v, lambda q, n: self.text(q, n, choices=CHECK_NAMES))}
 
 
 def sealed_payload(kind: str, payload: dict) -> dict:
-    """stop_q.json or stop_r.json: only allowlisted fields, and under them only allowlisted keys and no float that is
-    not a time or memory figure. Refuses anything else, naming the field, never its value."""
+    """stop_q.json or stop_r.json (and rehearsal.json): every field on its allowlist, and every value at its own path
+    in the shape the schema gives it. Check lists ("checks" at any depth, "verify" in stop_r) hold entries with check,
+    name and pass only, names from CHECK_NAMES. A number is accepted only where the schema expects one (row_counts,
+    pool, timings, memory, projection, seconds); "count", "rows" or any other key is refused everywhere else. Refusals
+    name the path, never the value."""
     allowed = {"stop_q": STOP_Q_FIELDS, "stop_r": STOP_R_FIELDS}[kind]
+    if not isinstance(payload, dict):
+        raise SealError(f"{kind}: the payload must be an object")
     extra = sorted(set(payload) - allowed)
     if extra:
         raise SealError(f"{kind}: fields {extra} are not on the allowlist")
-    for field, value in payload.items():
-        nested = _nested_keys(value) - STOP_NESTED
-        nested = {key for key in nested if not re.fullmatch(r"[0-9a-f]{7,64}|[\w./-]+\.(json|npy|parquet|csv|txt|md)|\d+", key)}
-        if field in ("timings", "memory", "projection", "machine", "seconds"):
-            continue
-        if nested:
-            raise SealError(f"{kind}: field {field!r} holds keys {sorted(nested)} that are not on the allowlist")
-        if _has_float(value):
-            raise SealError(f"{kind}: field {field!r} holds a number that is not a count, time or hash")
-    return _clean(payload)
-
-
-def _has_float(value) -> bool:
-    if isinstance(value, dict):
-        return any(_has_float(v) for v in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_has_float(v) for v in value)
-    return isinstance(value, (float, np.floating)) and not isinstance(value, bool)
+    cleaned = _clean(payload)
+    seal = _Seal(kind)
+    schema = seal.stop_q() if kind == "stop_q" else seal.stop_r()
+    for field, value in cleaned.items():
+        schema[field](field, value)
+    return cleaned
 
 
 def seal_message(check: str, file: str | None = None) -> str:
