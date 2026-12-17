@@ -20,6 +20,9 @@ CHECKS = ("inputs", "amendments", "rehearsal", "pool", "sets", "recount", "a_aga
 SHIFTS = ("A", "B", "C")
 TUNE_FILES = ("tune_side.json", "pipeline.json", "generator_shift.json")
 BARRED = ("reports/step05/removed_items.json", "reports/step05/layers")
+# Check 15's count of ids skipped as their own row's item_id, by kind, under names the store may hold (the column
+# names themselves are barred keys).
+SKIP_KEYS = {"user_id": "c_users", "group_id": "tune_wildchat_groups"}
 
 
 def _check(number: int, problems: list[str], **detail) -> dict:
@@ -350,11 +353,13 @@ def check_guard(reads: list[dict], code_files: list[Path] | None = None) -> dict
     return _check(14, problems)
 
 
-def check_outputs(root: Path, store_cfg: dict, files: list[Path], marks: dict, paths, repo: Path, configs: dict) -> dict:
+def check_outputs(root: Path, store_cfg: dict, files: list[Path], marks: dict, paths, repo: Path, configs: dict,
+                  skipped: dict | None = None) -> dict:
     """The fixed list, nothing under processed/ or raw/, the configs unchanged, and the leak scan (Ryu's A3): every
     output, log and error message searched as bytes, and every parquet file's decoded values and metadata, for the
     real held-out C user_id values and tune WildChat group_id values. `marks` is held in memory only; a hit reports
-    the file and the kind, never the value."""
+    the file and the kind, never the value. `skipped` counts, by kind, the rows whose id is their own item_id and
+    was not scanned for; it goes to verify/report.json only."""
     from amon.cache.config import forbidden_output
     from amon.cascade.counts_store import listed_problems, scan_for_values
 
@@ -372,7 +377,8 @@ def check_outputs(root: Path, store_cfg: dict, files: list[Path], marks: dict, p
         problems.append("the scan was given no user_id or group_id values")
     hits = scan_for_values(files, values)
     problems += [f"{Path(hit['file']).name} holds a {hit['kind']} ({hit['how']})" for hit in hits]
-    return _check(15, problems, scanned_files=len(files), scan_pass=not hits)
+    return _check(15, problems, scanned_files=len(files), scan_pass=not hits,
+                  self_item_id_skipped={SKIP_KEYS[kind]: int(n) for kind, n in (skipped or {}).items()})
 
 
 def check_seal_and_manifest(root: Path, stop_r: dict | None, logs: list[str], allowed_log) -> dict:
@@ -412,7 +418,7 @@ def check_seal_and_manifest(root: Path, stop_r: dict | None, logs: list[str], al
 
 def run_verify(*, root: Path, run: dict, paths, cfg: dict, tcfg: dict, gate: dict, thresholds: dict, repo: Path, reads: list[dict],
                code_files: list[Path], files: list[Path], marks: dict, configs: dict, stop_r: dict | None, logs: list[str],
-               allowed_log) -> dict:
+               allowed_log, skipped: dict | None = None) -> dict:
     """Every check, in order, on the store as written in `root`. Writes checks/recount.json and verify/report.json
     there, values included; returns each check's name and pass or fail only. Nothing is repaired."""
     from amon.cascade.counts_store import StoreWriter
@@ -445,7 +451,7 @@ def run_verify(*, root: Path, run: dict, paths, cfg: dict, tcfg: dict, gate: dic
     writer.json("checks/recount.json", {"second_implementation": "pandas on the item tables; calls remade from z and log_odds",
                                         "sets": counted})
     every = [*files, Path(root) / "checks" / "recount.json"]
-    results.append(guarded(15, lambda: check_outputs(root, cfg["store"], every, marks, paths, repo, configs)))
+    results.append(guarded(15, lambda: check_outputs(root, cfg["store"], every, marks, paths, repo, configs, skipped)))
     results.append(guarded(16, lambda: check_seal_and_manifest(root, stop_r, logs, allowed_log)))
     report = {"pass": all(result["pass"] for result in results), "checks": results}
     writer.json("verify/report.json", report)

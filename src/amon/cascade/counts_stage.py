@@ -93,16 +93,29 @@ def read_frames(inputs, splits) -> dict[str, pd.DataFrame]:
     return {split: inputs.frame(split, cb.COLUMNS[split], cb.PURPOSE).assign(split=split) for split in splits}
 
 
-def scan_values(frames: dict, cfg: dict) -> dict[str, list[str]]:
-    """The real held-out C user ids and tune WildChat group ids, held in memory for the scan (Ryu's A3)."""
-    marks = {"user_id": [], "group_id": []}
+def _ids_to_scan(frame: pd.DataFrame, column: str) -> tuple[list[str], int]:
+    """The distinct values of `column` to scan for, and how many rows were skipped because their value is their own
+    row's item_id. The build sets a WildChat row's user_id (and so its group_id) to its item_id when the row has no
+    user id (src/amon/data/build.py); item_id is an allowed column, so that value is no leak. A value is skipped only
+    when every row that carries it carries its own item_id."""
+    values = frame[column].fillna("").astype(str)
+    own = values.to_numpy() == frame["item_id"].astype(str).to_numpy()
+    real = {v for v in values[~own] if v}
+    skipped_values = {v for v in values[own] if v} - real
+    return sorted(real), int(sum(1 for v in values[own] if v in skipped_values))
+
+
+def scan_values(frames: dict, cfg: dict) -> tuple[dict[str, list[str]], dict[str, int]]:
+    """The real held-out C user ids and tune WildChat group ids, held in memory for the scan (Ryu's A3), and the
+    number of rows skipped by kind because the id is the row's own item_id (reported in verify/report.json only)."""
+    marks, skipped = {"user_id": [], "group_id": []}, {"user_id": 0, "group_id": 0}
     if "heldout_C" in frames:
-        marks["user_id"] = sorted({str(v) for v in frames["heldout_C"]["user_id"].fillna("") if str(v)})
+        marks["user_id"], skipped["user_id"] = _ids_to_scan(frames["heldout_C"], "user_id")
     tune = frames.get("tune")
     if tune is not None:
-        wild = tune.loc[tune["cell"] == cfg["descriptive"]["tune"]["wildchat_cell"], "group_id"]
-        marks["group_id"] = sorted({str(v) for v in wild.fillna("") if str(v)})
-    return marks
+        wild = tune.loc[tune["cell"] == cfg["descriptive"]["tune"]["wildchat_cell"]]
+        marks["group_id"], skipped["group_id"] = _ids_to_scan(wild, "group_id")
+    return marks, skipped
 
 
 def compute(frames: dict, pins: dict, thresholds: dict, cfg: dict, weights: dict, *, held: bool = True) -> dict:
@@ -364,7 +377,7 @@ def part2(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: di
                                                            thresholds, cfg, gate["weights"])),
               _check("second_process_same_bytes", equal),
               _check("heldout_reads_flags_only", flags_only),
-              _check("no_group_id_in_outputs", scan_for_values(files, {"group_id": scan_values(frames, cfg)["group_id"]}) == [])]
+              _check("no_group_id_in_outputs", scan_for_values(files, {"group_id": scan_values(frames, cfg)[0]["group_id"]}) == [])]
     lap("tune_checks")
     for check in checks:
         log(f"part 2 {check['check']}: {'pass' if check['pass'] else 'FAIL'}")
@@ -488,7 +501,7 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
                                          "note": "written before the first held-out count; a rerun needs a dated amendment"}))
     log(f"marker written: {paths.marker}")
     frames.update(read_frames(inputs, cb.HELD_OUT))
-    marks = scan_values(frames, cfg)
+    marks, skipped = scan_values(frames, cfg)
     lap("heldout_read")
     outputs = compute(frames, pins, thresholds, cfg, gate["weights"])
     del frames
@@ -518,7 +531,7 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
     summary = verify.run_verify(root=root, run={"commit": state["commit"], "preflight_pass": preflight["pass"],
                                                 "pool": next(c for c in preflight["checks"] if c["check"] == 5)["counts"]},
                                 paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, thresholds=thresholds, repo=repo, reads=reads,
-                                code_files=step06_code(repo), files=every, marks=marks,
+                                code_files=step06_code(repo), files=every, marks=marks, skipped=skipped,
                                 configs={k: v for k, v in configs.items()}, stop_r=draft, logs=list(log.lines), allowed_log=allowed_log)
     del marks
     lap("verify")

@@ -373,3 +373,139 @@ def test_load_counts_refuses_a_changed_file(store_cfg, tmp_path):
     (store / "counts_A.json").unlink()
     with pytest.raises(StoreError, match="listed but missing"):
         load_counts(store, repo=repo)
+
+
+# --- the leak scan's speed (STOP Q fix 3) ------------------------------------------------------------------------
+
+
+def _reference_scan(files, values):
+    """The scan as it was at 003184f: a substring search for each value in the bytes and in every decoded value."""
+    from amon.cascade.counts_store import _parquet_strings
+
+    needles = {kind: [v for v in dict.fromkeys(map(str, vals)) if v] for kind, vals in values.items()}
+    hits = []
+    for path in files:
+        path = Path(path)
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        texts = _parquet_strings(path) if path.suffix == ".parquet" else []
+        for kind, vals in needles.items():
+            if any(v.encode() in data for v in vals):
+                hits.append({"file": str(path), "kind": kind, "how": "bytes"})
+            elif texts and any(v in text for text in texts for v in vals):
+                hits.append({"file": str(path), "kind": kind, "how": "decoded"})
+    return hits
+
+
+def _hex(seed: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+def _planted_files(store_cfg, tmp_path, users, groups, others):
+    """Files that each plant one value in one place, and clean ones."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    out = []
+
+    def text(name, body):
+        path = tmp_path / name
+        path.write_text(body)
+        out.append(path)
+
+    text("plain.log", f"line {users[3]}\n")                                  # a hex id alone
+    text("longer.json", json.dumps({"x": "ab" + users[5] + "cd0f"}))          # inside a longer hex run
+    text("prefixed.txt", f"id=zz{groups[7]}zz\n")                             # inside a longer non-hex string
+    text("upper.txt", users[9].upper())                                       # another case: not the same string
+    text("other.txt", f"[{others[0]}]")                                       # an id of another form
+    text("clean.txt", _hex("not planted") + " " + "f" * 200)                  # hex runs, no id
+    text("half.txt", users[11][:63] + "-" + users[11][63:])                   # split: no id
+    path = tmp_path / "delta.parquet"
+    frame = item_frame(store_cfg, n=400, language=["fr" if i % 2 else users[13] for i in range(400)])
+    pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), path, compression="none", write_statistics=False,
+                   use_dictionary=False, column_encoding={"language": "DELTA_BYTE_ARRAY"})
+    out.append(path)
+    path = tmp_path / "compressed.parquet"
+    item_frame(store_cfg, n=400, language=["x" + groups[17] + "y"] * 400).to_parquet(path, index=False, compression="zstd")
+    out.append(path)
+    path = tmp_path / "metadata.parquet"
+    pq.write_table(pa.Table.from_pandas(item_frame(store_cfg)).replace_schema_metadata({"note": others[1]}), path, compression="zstd")
+    out.append(path)
+    path = tmp_path / "clean.parquet"
+    item_frame(store_cfg).to_parquet(path, index=False)
+    out.append(path)
+    np.save(tmp_path / "boot.npy", np.random.default_rng(1).random((200, 30)))
+    out.append(tmp_path / "boot.npy")
+    return out
+
+
+def test_fast_scan_matches_the_reference_scan(store_cfg, tmp_path):
+    users = [_hex(f"user-{k}") for k in range(2000)]
+    groups = [_hex(f"group-{k}") for k in range(2000)]
+    others = ["user.with+regex(chars)?", "MARKEDGROUP-tune-0042"]
+    files = _planted_files(store_cfg, tmp_path, users, groups, others)
+    for values in ({"user_id": users, "group_id": groups},
+                   {"user_id": [*users, others[0], ""], "group_id": [*groups, others[1]]},
+                   {"user_id": [users[9].upper()], "group_id": []},
+                   {"user_id": [], "group_id": [""]}):
+        fast, slow = scan_for_values(files, values), _reference_scan(files, values)
+        assert fast == slow
+    hits = {(Path(h["file"]).name, h["kind"], h["how"]) for h in scan_for_values(files, {"user_id": [*users, others[0]],
+                                                                                         "group_id": [*groups, others[1]]})}
+    found = {(name, kind) for name, kind, _ in hits}
+    assert {("plain.log", "user_id"), ("longer.json", "user_id"), ("prefixed.txt", "group_id"), ("other.txt", "user_id"),
+            ("delta.parquet", "user_id"), ("compressed.parquet", "group_id"), ("metadata.parquet", "group_id")} <= found
+    assert ("longer.json", "user_id", "bytes") in hits and ("prefixed.txt", "group_id", "bytes") in hits
+    assert not {name for name, _, _ in hits} & {"clean.txt", "half.txt", "clean.parquet", "boot.npy", "upper.txt"}
+
+
+def test_fast_scan_handles_the_study_size(store_cfg, tmp_path):
+    """40,000 hex ids against item tables of 20,000 rows and a large array, well inside a minute."""
+    import time
+
+    ids = [_hex(f"id-{k}") for k in range(40000)]
+    files = []
+    for k in range(4):
+        path = tmp_path / f"items_{k}.parquet"
+        frame = item_frame(store_cfg, n=20000)
+        frame["item_id"] = [_hex(f"item-{k}-{i}") for i in range(20000)]
+        frame.to_parquet(path, index=False)
+        files.append(path)
+    np.save(tmp_path / "boot.npy", np.random.default_rng(1).random((2000, 2000)))
+    files.append(tmp_path / "boot.npy")
+    clock = time.perf_counter()
+    assert scan_for_values(files, {"user_id": ids[:20000], "group_id": ids[20000:]}) == []
+    assert time.perf_counter() - clock < 60
+
+
+def test_self_item_ids_are_skipped_and_counted():
+    from amon.cascade.counts_stage import scan_values
+
+    c = pd.DataFrame({"item_id": ["i1", "i2", "i3", "i4", "i5"], "user_id": ["i1", "u1", "u1", "i4", None]})
+    tune = pd.DataFrame({"item_id": ["t1", "t2", "t3", "t4"], "cell": ["ordinary", "ordinary", "ordinary", "adversarial_harmful"],
+                         "group_id": ["t1", "t1", "g9", "t4"]})
+    cfg = {"descriptive": {"tune": {"wildchat_cell": "ordinary"}}}
+    marks, skipped = scan_values({"heldout_C": c, "tune": tune}, cfg)
+    assert marks["user_id"] == ["u1"] and skipped["user_id"] == 2
+    # t1 is its own row's item_id on t1, but another row carries it as a group: it is scanned for, not skipped.
+    assert marks["group_id"] == ["g9", "t1"] and skipped["group_id"] == 0
+    assert "t4" not in marks["group_id"]                 # not a WildChat row
+
+
+def test_skipped_count_goes_to_the_verify_report_only(tmp_path):
+    from types import SimpleNamespace
+
+    from amon.cascade.counts_verify import check_outputs
+
+    log = tmp_path / "run.log"
+    log.write_text("nothing\n")
+    paths = SimpleNamespace(data_root=tmp_path)
+    result = check_outputs(tmp_path, {"files": [], "item_columns": [], "never_written": []}, [log], {"user_id": ["u"], "group_id": ["g"]},
+                           paths, tmp_path, {}, {"user_id": 3, "group_id": 0})
+    assert result["self_item_id_skipped"] == {"c_users": 3, "tune_wildchat_groups": 0}
+    from amon.cascade.counts_store import check_entries
+
+    assert check_entries([result]) == [{"check": 15, "name": "outputs", "pass": result["pass"]}]

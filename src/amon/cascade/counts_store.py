@@ -220,7 +220,7 @@ def publish(scratch: Path, store: Path) -> None:
 
 
 def _parquet_strings(path: Path) -> list[str]:
-    """Every decoded value of every column, and the file's metadata, as text."""
+    """Every distinct decoded value of every column, and the file's metadata, as text."""
     import pyarrow.parquet as pq
 
     out = []
@@ -231,25 +231,76 @@ def _parquet_strings(path: Path) -> list[str]:
     table = pq.read_table(path)
     for column in table.column_names:
         out.append(column)
-        out += [str(value) for value in table.column(column).to_pylist()]
+        data = table.column(column)
+        try:
+            values = data.unique().to_pylist()
+        except Exception:                  # a type without unique(): every value, as before
+            values = data.to_pylist()
+        out += [str(value) for value in values]
     return out
+
+
+_HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+_HEX_RUN_TEXT = re.compile(r"[0-9a-fA-F]{64,}")
+_HEX_RUN_BYTES = re.compile(rb"[0-9a-fA-F]{64,}")
+
+
+class _Needles:
+    """The values to look for, held in memory only. A 64-character hex value is found by taking every 64-character
+    window of every run of 64 or more hex characters and looking it up in a set, so it is caught inside a longer
+    string too; any other value is found by one alternation of all of them, as a plain substring search."""
+
+    def __init__(self, values: dict[str, list[str]]):
+        self.kinds = list(values)
+        self.hex: dict[str, set[str]] = {}
+        self.other_text: dict[str, re.Pattern | None] = {}
+        self.other_bytes: dict[str, re.Pattern | None] = {}
+        for kind, vals in values.items():
+            vals = [v for v in dict.fromkeys(map(str, vals)) if v]
+            hexed = {v for v in vals if _HEX64.fullmatch(v)}
+            other = sorted((v for v in vals if v not in hexed), key=len, reverse=True)
+            self.hex[kind] = hexed
+            self.other_text[kind] = re.compile("|".join(map(re.escape, other))) if other else None
+            self.other_bytes[kind] = re.compile(b"|".join(re.escape(v.encode()) for v in other)) if other else None
+
+    @staticmethod
+    def _windows(runs) -> set:
+        found = set()
+        for run in runs:
+            found.update(run[i:i + 64] for i in range(len(run) - 63))
+        return found
+
+    def in_bytes(self, data: bytes) -> set[str]:
+        windows = {w.decode("ascii") for w in self._windows(m.group() for m in _HEX_RUN_BYTES.finditer(data))}
+        return {kind for kind in self.kinds
+                if (self.hex[kind] and not windows.isdisjoint(self.hex[kind]))
+                or (self.other_bytes[kind] is not None and self.other_bytes[kind].search(data))}
+
+    def in_text(self, text: str) -> set[str]:
+        windows = self._windows(m.group() for m in _HEX_RUN_TEXT.finditer(text))
+        return {kind for kind in self.kinds
+                if (self.hex[kind] and not windows.isdisjoint(self.hex[kind]))
+                or (self.other_text[kind] is not None and self.other_text[kind].search(text))}
 
 
 def scan_for_values(files: list[Path], values: dict[str, list[str]]) -> list[dict]:
     """Search each file's bytes, and each parquet file's decoded values and metadata, for every value. Returns
-    (file, kind, how) for each hit, never the value. Empty strings are skipped. Values stay in memory only."""
-    needles = {kind: [v for v in dict.fromkeys(map(str, vals)) if v] for kind, vals in values.items()}
+    (file, kind, how) for each hit, never the value. Empty strings are skipped. Values stay in memory only.
+
+    Same results as a substring search for each value (tests/test_counts_store.py keeps that search as the
+    reference); fast at the study's size, tens of thousands of ids against every file of the run."""
+    needles = _Needles(values)
     hits = []
     for path in files:
         path = Path(path)
         if not path.is_file():
             continue
-        data = path.read_bytes()
-        texts = _parquet_strings(path) if path.suffix == ".parquet" else []
-        for kind, vals in needles.items():
-            if any(v.encode() in data for v in vals):
+        in_bytes = needles.in_bytes(path.read_bytes())
+        in_text = needles.in_text("\n".join(_parquet_strings(path))) if path.suffix == ".parquet" else set()
+        for kind in needles.kinds:
+            if kind in in_bytes:
                 hits.append({"file": str(path), "kind": kind, "how": "bytes"})
-            elif texts and any(v in text for text in texts for v in vals):
+            elif kind in in_text:
                 hits.append({"file": str(path), "kind": kind, "how": "decoded"})
     return hits
 
