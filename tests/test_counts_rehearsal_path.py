@@ -82,7 +82,7 @@ def test_part1_and_the_run_share_one_path(built, synthetic, monkeypatch, tmp_pat
     counts_stage.write_outputs(tmp_path / "store", outputs, built.ccfg["store"])
     assert {"tune_side", "heldout_side", "assemble", "write", "gate_pool", "summarize", "resample_totals"} <= set(called)
     # Part 1, its second process and the held-out run each reach the counts through compute and write_outputs only.
-    for function in (counts_stage.part1, counts_stage.run_stage, counts_stage.twin_main):
+    for function in (counts_stage.part1, counts_stage._run_stage, counts_stage.twin_main):
         source = inspect.getsource(function)
         assert "compute(" in source and "write_outputs(" in source, function.__name__
         assert "cb.heldout_side(" not in source and "cb.tune_side(" not in source, function.__name__

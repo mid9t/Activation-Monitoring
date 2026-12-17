@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,20 +30,20 @@ import numpy as np
 import pandas as pd
 
 from amon.cascade import counts_build as cb
-from amon.cascade.counts_store import (PROJECTION_BASIS, SealError, StoreWriter, check_entries, json_bytes, publish, scan_for_values,
-                                       sealed_payload, write_hash_list)
+from amon.cascade.counts_store import (FINDER_FILES, PROJECTION_BASIS, SealError, StoreWriter, check_entries, json_bytes, publish,
+                                       remove_finder_files, scan_for_values, sealed_payload, write_hash_list)
 from amon.provenance import git_state, library_versions, sha256_file
 
 LOG_RE = re.compile(r"^(check|verify) \d+ [a-z_]+: (pass|FAIL)$"
                     r"|^part [12] [a-z_]+: (pass|FAIL)$"
                     r"|^lap [a-z_0-9]+: \d+\.\d s$"
-                    r"|^(marker|store|scratch|rehearsal|stop_q|stop_r) written: \S+$")
+                    r"|^(marker|store|scratch|rehearsal|stop_q|stop_r) written: \S+$"
+                    r"|^scratch (removed|kept): \S+$")
 SCRATCH_COUNTS = "counts"
 SCRATCH_TWIN = "twin"
 DEFF_SHAPE = {"a1_templates": 100, "a1_requests": 200, "a2_in": 877, "a2_out": 449}   # the design's planted cases
 DEFF_B = 2000
 DEFF_TOLERANCE = 0.15
-FINDER_FILES = (".DS_Store",)
 SKIP_IN_TWIN = ("manifest.json", "checks/determinism.json", "checks/recount.json", "verify/report.json", "sha256.txt")
 
 
@@ -134,7 +135,8 @@ def write_outputs(root: Path, outputs: dict, store_cfg: dict) -> list[str]:
 def same_files(a: Path, b: Path, skip=SKIP_IN_TWIN) -> tuple[bool, list[str]]:
     """Every file under `a` equals its twin under `b`, byte for byte, and neither has a file the other lacks."""
     def names(root):
-        return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*") if p.is_file() and p.relative_to(root).as_posix() not in skip)
+        return sorted(p.relative_to(root).as_posix() for p in Path(root).rglob("*")
+                      if p.is_file() and p.relative_to(root).as_posix() not in skip and p.name not in FINDER_FILES)
 
     left, right = names(a), names(b)
     equal = left == right and all((Path(a) / n).read_bytes() == (Path(b) / n).read_bytes() for n in left)
@@ -178,7 +180,9 @@ def run_twin(spec: dict, folder: Path) -> dict:
     done = subprocess.run([sys.executable, "-c", code, str(folder / "spec.json"), str(folder / "out")], env=env,
                           capture_output=True, text=True)
     if done.returncode != 0:
-        raise StageError(f"the second process failed with exit code {done.returncode}; its error is in {folder}")
+        (folder / "stderr.txt").write_text(done.stderr or "")        # sealed with the folder: never printed
+        (folder / "stdout.txt").write_text(done.stdout or "")
+        raise StageError(f"the second process failed with exit code {done.returncode}; its error is in {folder / 'stderr.txt'}")
     return json.loads((folder / "out" / "facts.json").read_text())
 
 
@@ -438,11 +442,71 @@ def part2(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: di
     return checks, {"laps": laps, "reads": [*inputs.reads, *(r for r in facts["reads"] if r not in inputs.reads)]}
 
 
-def rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None, sink=print) -> dict:
-    """Both parts, then rehearsal.json and stop_q.json. Refuses once held-out counts may exist."""
-    from amon.cascade.counts_preflight import run_preflight
+# --- failures --------------------------------------------------------------------------------------------------
+
+# Raised on purpose, with messages built to name a check, a step or a file and never a value: these keep their message.
+DELIBERATE = (StageError,)
+
+
+def _step(log: Log) -> str:
+    """Where the stage was, from its last allowlisted log line: never a value."""
+    for line in reversed(log.lines):
+        words = line.split()
+        if words[0] == "lap":
+            return f"after lap {words[1].rstrip(':')}"
+        if words[0] in ("check", "verify"):
+            return f"after {'preflight' if words[0] == 'check' else 'verify'} check {words[1]}"
+        if words[0] == "part":
+            return f"after part {words[1]} check {words[2].rstrip(':')}"
+        if len(words) > 1 and words[1].startswith("written"):
+            return f"after {words[0]} written"
+    return "before its first step"
+
+
+def failure_folder(paths, command: str, log: Log) -> Path:
+    """Where a failure's traceback goes: the run's scratch folder once this run has written the marker; otherwise
+    reports/step06/failures/, so a failure before any held-out count never leaves a scratch folder behind."""
+    if command == "run" and any(line.startswith("marker written:") for line in log.lines):
+        return paths.scratch
+    return paths.reports_dir / "failures"
+
+
+def sealed_failure(paths, command: str, log: Log, error: BaseException) -> Path:
+    folder = failure_folder(paths, command, log)
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = folder / f"{command}_traceback_{stamp}.txt"
+    path.write_text("".join(traceback.format_exception(error)))
+    return path
+
+
+def _guarded(command: str, body, *, paths, sink, **kwargs) -> dict:
+    """Run `body`; on any error, write its traceback to a sealed file (failure_folder) first. A deliberate StageError
+    or PreflightError keeps its message, which names no value. Any other error is replaced by one naming only the
+    step and the error's type."""
+    from amon.cache.preflight import PreflightError
 
     log = Log(sink)
+    try:
+        return body(paths=paths, log=log, **kwargs)
+    except BaseException as error:
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            raise
+        path = sealed_failure(paths, command, log, error)
+        if isinstance(error, (*DELIBERATE, PreflightError)):
+            raise
+        raise StageError(f"{command} stopped {_step(log)}: {type(error).__name__}; the traceback is sealed in {path}") from None
+
+
+def rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None, sink=print) -> dict:
+    """Both parts, then rehearsal.json and stop_q.json. Refuses once held-out counts may exist."""
+    return _guarded("rehearse", _rehearse, paths=paths, sink=sink, repo=repo, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
+                    state=state)
+
+
+def _rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None, log: Log) -> dict:
+    from amon.cascade.counts_preflight import run_preflight
+
     started, clock = datetime.now(timezone.utc), time.perf_counter()
     state = state or git_state(repo)
     configs_start = _config_hashes(repo)
@@ -535,10 +599,14 @@ def manifest(*, repo: Path, paths, cfg: dict, tcfg: dict, gate: dict, state: dic
 
 def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None, sink=print) -> dict:
     """The held-out run, once. Returns stop_r.json's fields. On any failure after the marker, every file is kept."""
+    return _guarded("run", _run_stage, paths=paths, sink=sink, repo=repo, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
+                    state=state)
+
+
+def _run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None, log: Log) -> dict:
     from amon.cascade import counts_verify as verify
     from amon.cascade.counts_preflight import run_preflight, step06_code
 
-    log = Log(sink)
     started, clock = datetime.now(timezone.utc), time.perf_counter()
     state = state or git_state(repo)
     configs_start = _config_hashes(repo)
@@ -580,6 +648,7 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
                                           inputs=inputs, reads=reads, configs={k: {"start": a, "end": b} for k, (a, b) in configs.items()},
                                           started=started, files=files))
     draft = stop_r_draft(root, state)
+    remove_finder_files(paths.scratch)
     every = scratch_files(paths.scratch) + [paths.marker]
     summary = verify.run_verify(root=root, run={"commit": state["commit"], "preflight_pass": preflight["pass"],
                                                 "pool": next(c for c in preflight["checks"] if c["check"] == 5)["counts"]},
@@ -596,15 +665,30 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
             "pool_amendment": amendments["pool_amendment"]["commit"], "rules_amendment": amendments["rules_amendment"]["commit"],
             "started": started.isoformat(), "ended": datetime.now(timezone.utc).isoformat(), "seconds": round(time.perf_counter() - clock, 1)}
     if summary["pass"]:
-        shutil.rmtree(paths.scratch / SCRATCH_TWIN)
+        remove_finder_files(root)
         digest = write_hash_list(root)
         publish(root, paths.store_dir)
-        paths.scratch.rmdir()                  # empty now: the store moved out and the second process's files are gone
         stop["store_sha256_txt"] = digest
         stop["hashes"] = {"counts/sha256.txt": digest}
         log(f"store written: {paths.store_dir}")
+    # stop_r.json is written before any clean-up, so a failed clean-up can neither lose it nor turn a pass into a fail.
     (paths.reports_dir / "stop_r.json").write_bytes(json_bytes(sealed_payload("stop_r", stop)))
     log(f"stop_r written: {paths.reports_dir / 'stop_r.json'}")
     if not summary["pass"]:
         raise StageError(f"verify failed: {stop['failed_checks']}; every file is kept under {paths.scratch}")
+    clean_scratch(paths.scratch, log)
     return stop
+
+
+def clean_scratch(scratch: Path, log: Log) -> bool:
+    """After a passing run: the second process's files and the then-empty scratch folder go. Best effort: if anything
+    stays, the folder is kept and logged, and the run's result is unchanged."""
+    try:
+        shutil.rmtree(scratch / SCRATCH_TWIN, ignore_errors=False) if (scratch / SCRATCH_TWIN).exists() else None
+        remove_finder_files(scratch)
+        scratch.rmdir()
+    except OSError:
+        log(f"scratch kept: {scratch}")
+        return False
+    log(f"scratch removed: {scratch}")
+    return True

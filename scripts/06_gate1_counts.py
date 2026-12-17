@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 COMMANDS = ("preflight", "rehearse", "run")
@@ -66,7 +67,14 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run", help="the held-out run, once")
     args = parser.parse_args(argv)
     repo = repo_root()
-    result = stage(repo, args.command, preflight_stage=getattr(args, "stage", "stop_p"), **load_configs(repo))
+    from amon.cache.preflight import PreflightError
+    from amon.cascade.counts_stage import StageError
+
+    try:
+        result = stage(repo, args.command, preflight_stage=getattr(args, "stage", "stop_p"), **load_configs(repo))
+    except (StageError, PreflightError) as error:     # their messages name a step, a check or a file, never a value
+        print(f"stage 06 stopped: {error}", file=sys.stderr)
+        return 2
     print(json.dumps({"pass": result["pass"]}))
     return 0 if result["pass"] else 1
 

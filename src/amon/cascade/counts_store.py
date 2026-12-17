@@ -169,9 +169,21 @@ class StoreWriter:
         return path
 
 
+FINDER_FILES = (".DS_Store",)
+
+
 def store_files(root: Path) -> list[str]:
+    """Every file of a store, never a Finder file: a .DS_Store never enters the fixed-list check or the hash list."""
     root = Path(root)
-    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.name not in FINDER_FILES)
+
+
+def remove_finder_files(root: Path) -> int:
+    """Delete every .DS_Store under root (Finder writes them when a folder is browsed). Returns how many."""
+    found = [p for p in Path(root).rglob("*") if p.is_file() and p.name in FINDER_FILES] if Path(root).exists() else []
+    for path in found:
+        path.unlink()
+    return len(found)
 
 
 def listed_problems(root: Path, store_cfg: dict) -> list[str]:
@@ -213,6 +225,7 @@ def publish(scratch: Path, store: Path) -> None:
     if store.exists():
         raise StoreError(f"{store} exists; the counts store is written once")
     store.parent.mkdir(parents=True, exist_ok=True)
+    remove_finder_files(scratch)
     shutil.move(str(scratch), str(store))
 
 

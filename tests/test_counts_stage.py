@@ -232,3 +232,135 @@ def test_synthetic_ids_are_hex_at_the_study_size():
         assert values.map(lambda v: bool(hexed.fullmatch(v))).all()
         assert values.nunique() >= 20000
     assert not set(users) & set(groups)
+
+
+# --- STOP Q fix 5: failures after the marker ----------------------------------------------------------------------
+
+SECRET = "SECRET-VALUE-0-123456"
+
+
+def test_second_process_failure_saves_its_stderr(tmp_path):
+    folder = tmp_path / "twin"
+    with pytest.raises(StageError, match="stderr.txt") as error:
+        counts_stage.run_twin({"kind": "bogus", "cfg": {}}, folder)
+    assert (folder / "stderr.txt").is_file() and "KeyError" in (folder / "stderr.txt").read_text()
+    assert "KeyError" not in str(error.value)
+
+
+def test_crash_after_the_marker_is_sealed(fx, monkeypatch):
+    stage06(fx, fx.module, "rehearse")
+    approve_rehearsal(fx)
+    printed: list[str] = []
+
+    def crash(*args, **kwargs):
+        raise RuntimeError(f"a value: {SECRET}")
+
+    monkeypatch.setattr(counts_stage, "compute", crash)
+    with pytest.raises(StageError) as error:
+        stage06(fx, fx.module, "run", sink=printed.append)
+    message = str(error.value)
+    assert message.startswith("run stopped after lap heldout_read: RuntimeError; the traceback is sealed in ")
+    assert SECRET not in message and error.value.__cause__ is None and error.value.__suppress_context__
+    assert fx.cpaths.marker.is_file()
+    sealed = sorted(fx.cpaths.scratch.glob("run_traceback_*.txt"))
+    assert len(sealed) == 1 and SECRET in sealed[0].read_text() and str(sealed[0]) in message
+    assert not any(SECRET in line for line in printed)
+    assert not (fx.cpaths.reports_dir / "failures").exists()
+
+
+def test_crash_before_the_marker_leaves_no_scratch(fx, monkeypatch):
+    stage06(fx, fx.module, "rehearse")
+    approve_rehearsal(fx)
+
+    def crash(*args, **kwargs):
+        raise ValueError(SECRET)
+
+    monkeypatch.setattr(counts_stage, "read_frames", crash)
+    with pytest.raises(StageError, match=r"^run stopped after preflight check 7: ValueError") as error:
+        stage06(fx, fx.module, "run")
+    assert SECRET not in str(error.value)
+    assert not fx.cpaths.marker.exists() and not fx.cpaths.scratch.exists()
+    sealed = sorted((fx.cpaths.reports_dir / "failures").glob("run_traceback_*.txt"))
+    assert len(sealed) == 1 and SECRET in sealed[0].read_text()
+
+
+def test_rehearse_crash_is_sealed(fx, monkeypatch):
+    def crash(*args, **kwargs):
+        raise KeyError(SECRET)
+
+    monkeypatch.setattr(counts_stage, "deff_cases", crash)
+    with pytest.raises(StageError, match=r"^rehearse stopped after lap synthetic_second_process: KeyError") as error:
+        stage06(fx, fx.module, "rehearse")
+    assert SECRET not in str(error.value)
+    sealed = sorted((fx.cpaths.reports_dir / "failures").glob("rehearse_traceback_*.txt"))
+    assert len(sealed) == 1 and SECRET in sealed[0].read_text()
+
+
+def test_deliberate_errors_keep_their_message_and_are_sealed_too(fx):
+    with pytest.raises(PreflightError, match="check 7"):
+        stage06(fx, fx.module, "run")                     # no approved rehearsal
+    assert len(list((fx.cpaths.reports_dir / "failures").glob("run_traceback_*.txt"))) == 1
+
+
+def test_stop_r_survives_finder_files_and_a_failed_cleanup(fx, monkeypatch):
+    import shutil
+
+    from amon.cascade import counts_verify
+
+    stage06(fx, fx.module, "rehearse")
+    approve_rehearsal(fx)
+    real_write, real_verify, real_rmtree = counts_stage.write_outputs, counts_verify.run_verify, shutil.rmtree
+
+    def write_with_finder(root, outputs, store_cfg):
+        written = real_write(root, outputs, store_cfg)
+        (Path(root) / ".DS_Store").write_bytes(b"finder")
+        (Path(root) / "items" / ".DS_Store").write_bytes(b"finder")
+        return written
+
+    def verify_then_finder(**kwargs):
+        summary = real_verify(**kwargs)
+        (Path(kwargs["root"]) / ".DS_Store").write_bytes(b"finder again")
+        return summary
+
+    def failing_rmtree(path, *args, **kwargs):
+        if Path(path).name == counts_stage.SCRATCH_TWIN:
+            raise OSError("cannot remove")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(counts_stage, "write_outputs", write_with_finder)
+    monkeypatch.setattr(counts_verify, "run_verify", verify_then_finder)
+    monkeypatch.setattr(counts_stage.shutil, "rmtree", failing_rmtree)
+    printed: list[str] = []
+    stop = stage06(fx, fx.module, "run", sink=printed.append)
+    assert stop["pass"] is True
+    written = json.loads((fx.cpaths.reports_dir / "stop_r.json").read_text())
+    assert written["pass"] is True and written["store_sha256_txt"] == stop["store_sha256_txt"]
+    assert f"scratch kept: {fx.cpaths.scratch}" in printed and fx.cpaths.scratch.exists()
+    store = fx.cpaths.store_dir
+    assert not list(store.rglob(".DS_Store"))
+    assert ".DS_Store" not in (store / "sha256.txt").read_text()
+
+
+def test_finder_files_never_enter_a_hash_list(tmp_path):
+    from amon.cascade.counts_store import store_files, write_hash_list
+
+    (tmp_path / "a.json").write_text("{}\n")
+    (tmp_path / ".DS_Store").write_bytes(b"finder")
+    (tmp_path / "items").mkdir()
+    (tmp_path / "items" / ".DS_Store").write_bytes(b"finder")
+    assert store_files(tmp_path) == ["a.json"]
+    write_hash_list(tmp_path)
+    assert (tmp_path / "sha256.txt").read_text().count("\n") == 1 and ".DS_Store" not in (tmp_path / "sha256.txt").read_text()
+
+
+def test_script_prints_only_the_stage_message(monkeypatch, capsys):
+    module = script()
+    monkeypatch.setattr(module, "load_configs", lambda repo: {})
+
+    def stopped(*args, **kwargs):
+        raise StageError("run stopped after lap counts: RuntimeError; the traceback is sealed in /x/run_traceback.txt")
+
+    monkeypatch.setattr(module, "stage", stopped)
+    assert module.main(["run"]) == 2
+    err = capsys.readouterr().err
+    assert err == "stage 06 stopped: run stopped after lap counts: RuntimeError; the traceback is sealed in /x/run_traceback.txt\n"
