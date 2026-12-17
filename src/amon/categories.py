@@ -60,7 +60,8 @@ def errors_by(
     t1: float,
     min_n: int = 30,
 ) -> pd.DataFrame:
-    """Columns: stratum, n, F, U, I, U_share. Uses headroom_counts per stratum."""
+    """Columns: stratum, n, F, U, I, U_share. Uses headroom_counts per stratum. U_share is U / n, so it is not 0 on a
+    benign stratum (step 06, D16)."""
     strata = np.asarray(strata).astype(str)
     z = np.asarray(z, dtype=np.float64)
     llm_pred = np.asarray(llm_pred)
@@ -71,15 +72,15 @@ def errors_by(
     for name in _order(labels):
         mask = labels == name
         counts = headroom_counts(z[mask], llm_pred[mask], y[mask], t0, t1, tokens[mask])
-        harmful = int(np.sum(y[mask] == 1))
+        n = int(mask.sum())
         rows.append(
             {
                 "stratum": name,
-                "n": int(mask.sum()),
+                "n": n,
                 "F": counts["F"],
                 "U": counts["U"],
                 "I": counts["I"],
-                "U_share": (counts["U"] / harmful) if harmful else 0.0,
+                "U_share": (counts["U"] / n) if n else 0.0,
             }
         )
     return pd.DataFrame(rows)

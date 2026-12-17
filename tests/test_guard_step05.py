@@ -50,8 +50,10 @@ def test_step06_counts_refuses_messages(freeze):
     columns = ["item_id", "label", "group", "cell", "source", "template_id", "harm_category", "z", "log_odds", "token_count"]
     for split in ("trainval", "tune", "pipeline", *HELD_OUT):
         guard_read(split, columns, purpose="step06_counts")
-        for column in ("messages", "last_L12", "role", "lang", "cat_top"):
+        for column in ("messages", "last_L12", "role", "lang"):
             _refused(split, [column], "step06_counts")
+        if split not in ("tune", "heldout_C"):   # step 06 D14 allows cat_top on tune and heldout_C only
+            _refused(split, ["cat_top"], "step06_counts")
     for split in ("train", *DIAG, "sidecar_removed"):
         _refused(split, ["item_id"], "step06_counts", "only, not")
 

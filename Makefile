@@ -2,7 +2,7 @@ PYTHONPATH := src
 export PYTHONPATH
 PY ?= .venv/bin/python
 
-.PHONY: test data cache llm probe thresholds gate1 signals
+.PHONY: test data cache llm probe thresholds counts handcheck signals
 
 test:
 	$(PY) -m pytest
@@ -22,8 +22,10 @@ probe:
 thresholds:
 	$(PY) scripts/05_fit_thresholds.py
 
-gate1:
-	$(PY) scripts/06_gate1_counts.py
+counts:
+	$(PY) scripts/06_gate1_counts.py run
+
+handcheck:
 	$(PY) scripts/07_handcheck_sample.py
 
 signals:

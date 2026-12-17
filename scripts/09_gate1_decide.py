@@ -47,14 +47,18 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(str(exc)) from exc
     if not args.data_root:
         raise SystemExit("stage 09 needs --data-root once the checks pass")
+    from amon.cascade.counts_config import counts_store_under
+    from amon.cascade.counts_store import load_counts
+
     data = Path(args.data_root)
-    condition_a = read_json(data / "gate1" / "condition_a.json")
+    stored = load_counts(counts_store_under(data, root), repo=root)
+    condition_a = stored.json("condition_a.json")
     hand = read_json(data / "gate1" / "handcheck" / "results.json")
     discounts = hand["discount"]
     deferred = {}
     deff = {}
     for shift in ("A", "B", "C"):
-        counts = read_json(data / "gate1" / f"counts_{shift}.json")
+        counts = stored.json(f"counts_{shift}.json")
         deferred[shift] = int(counts["n_deferred"])
         deff[shift] = float(counts.get("deff", 1.0))
     from amon.config import load_config
@@ -72,11 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         deff=deff,
     )
     decision["inputs"] = {path: _sha(Path(path)) for path in args.manifest}
-    categories = data / "gate1" / "categories.json"
-    if categories.is_file():
-        decision["llm_miss_share_low_recall_strata"] = read_json(categories)["llm_miss_share_low_recall_strata"]
-    else:
-        decision["llm_miss_share_low_recall_strata"] = None
+    decision["llm_miss_share_low_recall_strata"] = stored.json("categories.json")["llm_miss_share_low_recall_strata"]
     write_json(data / "gate1" / "decision.json", decision)
     if decision["branch"] == "fail_a":
         prompt = swap_classifier_messages(

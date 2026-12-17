@@ -1,4 +1,4 @@
-"""Stage 08. Score the hand check. Stops if the tie-break fires."""
+"""Stage 08. Score the hand check. Stops if the tie-break fires. The counts come through load_counts only."""
 
 from __future__ import annotations
 
@@ -14,8 +14,13 @@ from amon.io import read_json, write_json
 
 def main(argv: list[str] | None = None) -> int:
     argparse.ArgumentParser(description="Score hand-check labels.").parse_args(argv)
+    from amon.cascade.counts_config import counts_store_under
+    from amon.cascade.counts_store import load_counts
+    from amon.config import repo_root
+
     paths = require_paths()
     gate = load_config("gate1.yaml")
+    stored = load_counts(counts_store_under(paths.data_root, repo_root()), repo=repo_root())
     directory = paths.data_root / "gate1" / "handcheck"
     labels_path = directory / "labels.csv"
     if not labels_path.is_file():
@@ -26,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     key = pd.read_csv(directory / "key.csv")
     counts = {}
     for shift in ("A", "B", "C"):
-        row = read_json(paths.data_root / "gate1" / f"counts_{shift}.json")
+        row = stored.json(f"counts_{shift}.json")
         counts[shift] = {"F": row["F"], "U": row["U"], "R": row["R"]}
     result = score_handcheck(key, labels, counts)
     flagged = tie_break_flag(result, float(gate["pass_b"]["min_F_adj"]), float(gate["pass_b"]["min_frac"]))

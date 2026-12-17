@@ -18,7 +18,7 @@ from amon.cascade.store import ThresholdsError
 from amon.guard import GuardError, guard_read
 from amon.config import load_yaml
 from cache_fixture import git
-from gate_fixture import build_gate, fit_store
+from gate_fixture import build_gate, counts_setup, fit_store, pinned_counts_store, rehearse_and_run, stage06
 from probe_fixture import TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ def fx(tmp_path, monkeypatch):
 
 
 def configs(fx, **gate):
-    return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths}
+    return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths, "language": fx.language}
 
 
 SMALL_HANDCHECK = {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}
@@ -63,20 +63,23 @@ def test_open_gate_needs_the_pinned_thresholds(fx):
     assert opened(fx, thresholds=False)[2] is None
 
 
-def run06(fx, out):
-    """Script 06's own entry point, as main calls it."""
+def run06(fx, out=None):
+    """Script 06's rehearsal and held-out run, as main calls them. Returns (module, the store, the run's reads)."""
     module = script("06_gate1_counts.py")
-    inputs, _, _ = module.stage(fx.repo, out, **configs(fx))
-    return module, inputs, module.load_items(inputs), None
+    counts_setup(fx)
+    rehearse_and_run(fx, module)
+    store = fx.cpaths.store_dir
+    return module, store, json.loads((store / "manifest.json").read_text())["reads"]
 
 
 def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path):
     """Gate 1 comes before the Freeze: with the second amendment, the config and thresholds.json in agreement, both
     stages run and no prereg/freeze.json exists anywhere they look."""
     assert not (fx.repo / "prereg" / "freeze.json").exists() and not (amon.guard.repo_root() / "prereg" / "freeze.json").exists()
-    _, inputs, _, _ = run06(fx, tmp_path / "gate1")
-    assert (tmp_path / "gate1" / "counts_A.json").is_file() and {r["split"] for r in inputs.reads} >= {"heldout_A1", "heldout_C"}
-    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
+    _, store, reads = run06(fx)
+    assert (store / "counts_A.json").is_file() and {r["split"] for r in reads} >= {"heldout_A1", "heldout_C"}
+    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
+                                                            **configs(fx, handcheck=SMALL_HANDCHECK))
     assert re.fullmatch(r"[0-9a-f]{64}", digest) and {r["split"] for r in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
 
 
@@ -101,6 +104,8 @@ def _break(fx, case: str) -> dict:
 @pytest.mark.parametrize("case", ["amendment_missing", "amendment_pins_another_hash", "config_hash_differs", "file_changed"])
 @pytest.mark.parametrize("name", ["06_gate1_counts.py", "07_handcheck_sample.py"])
 def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypatch, name, case):
+    if name.startswith("06"):
+        counts_setup(fx)                 # the counts config and rules amendment, before anything is watched
     gate = _break(fx, case)
     touched = []
     monkeypatch.setattr(inputs_module, "GateInputs", lambda *a, **k: touched.append("GateInputs") or pytest.fail("a store was opened"))
@@ -113,11 +118,14 @@ def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypa
     module = script(name)
     with pytest.raises(ThresholdsError):
         if name.startswith("06"):
-            module.stage(fx.repo, tmp_path / "gate1", **configs(fx, **gate))
+            stage06(fx, module, "run", gate={**fx.gate, **gate})
         else:
-            module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
+            module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=tmp_path / "no-store",
+                         **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
     assert touched == []
-    assert not (tmp_path / "gate1").exists() and not (tmp_path / "handcheck").exists()
+    assert not (tmp_path / "handcheck").exists()
+    if name.startswith("06"):
+        assert not fx.cpaths.store_dir.exists() and not fx.cpaths.marker.exists() and not fx.cpaths.scratch.exists()
 
 
 @pytest.mark.parametrize("split", ["heldout_A1", "heldout_A2", "heldout_B", "heldout_C"])
@@ -134,23 +142,31 @@ def test_guard_still_refuses_signals_without_the_freeze(tmp_path, monkeypatch, s
 
 
 def test_stage06_runs_on_the_new_stores(fx, tmp_path):
-    out = tmp_path / "gate1"
-    _, inputs, items, _ = run06(fx, out)
-    for name in ("condition_a.json", "counts_A.json", "counts_B.json", "counts_C.json", "items_A.parquet", "items_B.parquet", "items_C.parquet"):
-        assert (out / name).is_file(), name
-    condition = json.loads((out / "condition_a.json").read_text())
+    _, store, reads = run06(fx)
+    for name in ("condition_a.json", "counts_A.json", "counts_B.json", "counts_C.json", "items/items_A.parquet", "items/items_B.parquet",
+                 "items/items_C.parquet"):
+        assert (store / name).is_file(), name
+    condition = json.loads((store / "condition_a.json").read_text())
     assert set(condition["sets"]) == {"tune_adversarial", "A", "B", "C"}
-    assert {read["purpose"] for read in inputs.reads} == {"step06_counts"}
-    assert {read["split"] for read in inputs.reads} == {"trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
-    assert items["role"].tolist() == [split for split in ("trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C")
-                                      for _ in inputs.ids(split)]
+    assert {read["purpose"] for read in reads} == {"step06_counts"}
+    assert {read["split"] for read in reads} == {"trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+    in_pool = _in_pool(fx)
+    table = pd.concat([pd.read_parquet(store / "items" / f"items_{s}.parquet") for s in "ABC"], ignore_index=True)
+    assert table["role"].tolist() == [split for split in ("heldout_A1", "heldout_A2", "heldout_B", "heldout_C")
+                                      for item in (fx.processed / "splits" / f"{split}.ids").read_text().split()
+                                      if split != "heldout_A2" or item in in_pool]
+
+
+def _in_pool(fx) -> set:
+    """heldout_A2's rows in the gate pool (I-75): the single-turn rows."""
+    items = pd.read_parquet(fx.processed / "items.parquet", columns=["item_id", "in_gate_pool"])
+    return set(items.loc[items["in_gate_pool"].astype(bool), "item_id"])
 
 
 def test_stage06_item_table_matches_a_lookup_by_item(fx, tmp_path):
     """A pools two splits: every row's z, log_odds and token count must be its own item's, looked up by item."""
-    out = tmp_path / "gate1"
-    run06(fx, out)
-    table = pd.read_parquet(out / "items_A.parquet")
+    _, out, _ = run06(fx)
+    table = pd.read_parquet(out / "items" / "items_A.parquet")
     assert set(table["role"]) == {"heldout_A1", "heldout_A2"}
     for split in ("heldout_A1", "heldout_A2"):
         ids = (fx.processed / "splits" / f"{split}.ids").read_text().split()
@@ -159,18 +175,17 @@ def test_stage06_item_table_matches_a_lookup_by_item(fx, tmp_path):
         tokens = pd.read_parquet(fx.paths.cache_dir / split / "meta.parquet").set_index("item_id")["token_count"]
         items = pd.read_parquet(fx.processed / "items.parquet").set_index("item_id")
         part = table.loc[table["role"] == split]
-        assert part["item_id"].tolist() == ids
+        assert part["item_id"].tolist() == [item for item in ids if split != "heldout_A2" or item in _in_pool(fx)]
         for row in part.itertuples():
             assert row.z == z[row.item_id] and row.log_odds == scores[row.item_id] and row.token_count == tokens[row.item_id]
             assert row.label == items.loc[row.item_id, "label"] and row.cell == items.loc[row.item_id, "cell"]
     removed = set((fx.processed / "splits" / "sidecar_removed.ids").read_text().split())
-    assert not removed & set(pd.concat([pd.read_parquet(out / f"items_{s}.parquet") for s in "ABC"])["item_id"])
+    assert not removed & set(pd.concat([pd.read_parquet(out / "items" / f"items_{s}.parquet") for s in "ABC"])["item_id"])
 
 
 def test_stage06_writes_no_text(fx, tmp_path):
-    out = tmp_path / "gate1"
-    run06(fx, out)
-    for path in out.rglob("*"):
+    _, out, _ = run06(fx)
+    for path in [*out.rglob("*"), *fx.cpaths.reports_dir.rglob("*")]:
         if path.is_file():
             assert TEXT.encode() not in path.read_bytes(), path.name
             if path.suffix == ".parquet":
@@ -179,7 +194,8 @@ def test_stage06_writes_no_text(fx, tmp_path):
 
 def test_stage07_runs_on_the_new_stores(fx, tmp_path):
     module = script("07_handcheck_sample.py")
-    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
+    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
+                                  **configs(fx, handcheck=SMALL_HANDCHECK))
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert {read["purpose"] for read in inputs.reads} == {"step07_handcheck"}
     assert {read["split"] for read in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}

@@ -53,30 +53,57 @@ def fit_thresholds(z, log_odds, y, groups, weights: dict, budgets: list[float]) 
     }
 
 
-def _paired_difference(pred_a, pred_b, y, groups, weights, clusters, B, seed):
+def _error(pred, y, groups, weights, metric):
+    """One classifier's error on these rows: the unweighted rate on a single-class set (I-65), the weighted error on
+    the tune cells."""
+    if metric == "rate":
+        return float(np.mean(pred != y)) if len(y) else 0.0
+    return weighted_error(pred, y, item_costs(groups, weights))
+
+
+def _paired_difference(pred_a, pred_b, y, groups, weights, clusters, B, seed, metric="weighted"):
     def statistic(idx):
-        costs = item_costs(groups[idx], weights)
-        return weighted_error(pred_a[idx], y[idx], costs) - weighted_error(pred_b[idx], y[idx], costs)
+        return _error(pred_a[idx], y[idx], groups[idx], weights, metric) - _error(pred_b[idx], y[idx], groups[idx], weights, metric)
 
     samples = paired_bootstrap(statistic, len(y), B, seed, clusters=clusters, strata=groups)
     lo, hi = percentile_interval(samples, 0.95)
     return samples, (lo, hi)
 
 
-def compare_probe_and_llm(z, log_odds, y, groups, weights, tau, t_star, clusters=None, B=2000, seed=1) -> dict:
-    costs = item_costs(groups, weights)
+METRICS = ("rate", "weighted")
+
+
+def compare_probe_and_llm(z, log_odds, y, groups, weights, tau, t_star, clusters=None, B=2000, seed=1, *, metric: str) -> dict:
+    """The probe at t_star against Llama Guard at tau on one set. `metric` comes from the set: "rate" on A, B and C,
+    which are single-class (I-65), "weighted" on the tune cells. Llama Guard is lower only when its error is strictly
+    lower in whole numbers (error counts, or frontier.integer_costs over their common denominator): equal is a tie.
+    The interval is reported and never decides."""
+    from amon.cascade.frontier import integer_costs
+
+    if metric not in METRICS:
+        raise ValueError(f"metric must be one of {METRICS}, not {metric!r}")
+    y = np.asarray(y).astype(np.int64)
+    groups = np.asarray(groups).astype(str)
     probe_pred = (np.asarray(z) > t_star).astype(int)
     llm_pred = (np.asarray(log_odds) > tau).astype(int)
-    probe_error = weighted_error(probe_pred, y, costs)
-    llm_error = weighted_error(llm_pred, y, costs)
-    samples, interval = _paired_difference(probe_pred, llm_pred, y, groups, weights, clusters, B, seed)
+    probe_error = _error(probe_pred, y, groups, weights, metric)
+    llm_error = _error(llm_pred, y, groups, weights, metric)
+    if metric == "rate":
+        whole = {"probe": int((probe_pred != y).sum()), "llm": int((llm_pred != y).sum()), "denominator": int(len(y))}
+    else:
+        costs, denominator = integer_costs(groups, weights)
+        whole = {"probe": int(costs[probe_pred != y].sum()), "llm": int(costs[llm_pred != y].sum()), "denominator": int(denominator)}
+    whole["llm_lower"] = bool(whole["llm"] < whole["probe"])
+    samples, interval = _paired_difference(probe_pred, llm_pred, y, groups, weights, clusters, B, seed, metric)
     return {
+        "metric": metric,
         "probe_error": probe_error,
         "llm_error": llm_error,
         "difference_probe_minus_llm": probe_error - llm_error,
         "interval": interval,
         "n": int(len(y)),
-        "llm_lower": bool(llm_error < probe_error),
+        "whole_numbers": whole,
+        "llm_lower": whole["llm_lower"],
     }
 
 
@@ -90,7 +117,7 @@ def variance_deff(z, log_odds, y, groups, weights, tau, t_star, clusters, B, see
         return weighted_error(probe_pred[idx], y[idx], costs)
 
     clustered = paired_bootstrap(statistic, len(y), B, seed, clusters=clusters, strata=groups)
-    items = paired_bootstrap(statistic, len(y), B, seed + 1, clusters=None, strata=groups)
+    items = paired_bootstrap(statistic, len(y), B, seed, clusters=None, strata=groups)
     item_var = float(np.var(items))
     if item_var == 0:
         return 1.0
