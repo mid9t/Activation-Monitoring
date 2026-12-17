@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pandas as pd
@@ -181,7 +182,7 @@ def test_preflight_refuses_a_run_without_its_rehearsal(fx):
     cfg = approve_rehearsal(fx)
     report, _, _ = run(fx, "run", cfg=cfg)
     assert report["pass"] is True and {c["check"] for c in report["checks"]} == set(range(1, 8))
-    assert next(c for c in report["checks"] if c["check"] == 3)["how"] == "check_tagged_memo"
+    assert next(c for c in report["checks"] if c["check"] == 3)["how"].startswith("bytes")
     (fx.cpaths.reports_dir / "rehearsal.json").write_text('{"pass": false}\n')
     assert "rehearsal.json does not hash to the approved SHA-256" in refused(fx, 7, "run", cfg=cfg)["checks"][-1]["problems"]
     cfg = approve_rehearsal(fx)
@@ -209,3 +210,67 @@ def test_rehearsal_block_is_the_only_config_change_allowed(fx):
     (configs / "gate1_counts.yaml").write_text(f"rehearsal:\n  sha256: {'a' * 64}\n  commit: {base}\nseed: 2\n")
     git(fx.repo, "commit", "-qam", "and the seed")
     assert code_changes_since(fx.repo, rehearsed) == ["configs/gate1_counts.yaml changed beyond the rehearsal block"]
+
+
+def ready_to_run(fx) -> dict:
+    """The rules amendment at HEAD and an approved rehearsal: the run stage's preflight can pass."""
+    commit_rules(fx)
+    return approve_rehearsal(fx)
+
+
+def test_run_preflight_never_reads_items_parquet_directly(fx, monkeypatch):
+    """Ryu's ruling on STOP P departure 1: check 3 compares bytes at the run too. The only items.parquet read is
+    GateInputs' guarded one (CacheReader.table, under step06_counts); check_tagged_memo's direct read never runs."""
+    import inspect
+
+    import amon.memo
+
+    def barred(*args, **kwargs):
+        raise AssertionError("the run preflight called the direct items.parquet read")
+
+    for name in ("check_tagged_memo", "check_memo", "_build_counts", "guard_read"):
+        monkeypatch.setattr(amon.memo, name, barred)
+    original = pd.read_parquet
+    callers: list[str] = []
+
+    def watched(path, *args, **kwargs):
+        if str(path).endswith("items.parquet"):
+            frame = inspect.stack()[1]
+            callers.append(f"{Path(frame.filename).as_posix().rsplit('/src/', 1)[-1]}:{frame.function}")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", watched)
+    report, _, _ = run(fx, "run", cfg=ready_to_run(fx))
+    assert report["pass"] is True and {c["check"] for c in report["checks"]} == set(range(1, 8))
+    assert next(c for c in report["checks"] if c["check"] == 3)["how"].startswith("bytes")
+    assert callers and set(callers) == {"amon/probe/data.py:table"}
+    assert all(read["purpose"] == "step06_counts" for read in report["reads"])
+
+
+def test_run_preflight_refuses_a_changed_byte(fx):
+    """At the run, one changed byte in items.parquet or in any .ids file, or a dirty build, stops check 3."""
+    cfg = ready_to_run(fx)
+    targets = [fx.processed / "items.parquet", *sorted((fx.processed / "splits").glob("*.ids"))]
+    assert len(targets) > 1
+    for path in targets:
+        original = path.read_bytes()
+        changed = bytearray(original)
+        changed[len(changed) // 2] ^= 0x01
+        try:
+            path.write_bytes(bytes(changed))
+            problems = refused(fx, 3, "run", cfg=cfg)["checks"][-1]["problems"]
+            word = "items.parquet is" if path.name == "items.parquet" else f"splits/{path.name} differs"
+            assert any(word in p for p in problems), (path.name, problems)
+        finally:
+            path.write_bytes(original)
+    manifest = fx.processed / "manifest.json"
+    original = manifest.read_bytes()
+    try:
+        data = json.loads(original)
+        data["git"]["dirty"] = True
+        manifest.write_text(json.dumps(data))
+        assert "the build's manifest does not say dirty: false" in refused(fx, 3, "run", cfg=cfg)["checks"][-1]["problems"]
+    finally:
+        manifest.write_bytes(original)
+    report, _, _ = run(fx, "run", cfg=cfg)
+    assert report["pass"] is True

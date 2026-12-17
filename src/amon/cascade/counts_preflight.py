@@ -3,13 +3,16 @@ stores, the pool, the sets and (for the held-out run) the approved rehearsal are
 
 `stage` says how far along the step is:
 
-- "stop_p": before Ryu approves the guard columns. No held-out table or array is opened (the brief): check 3
-  compares bytes only (items.parquet and every .ids against memo section 17), check 5 waits, and check 6 counts the
-  tune-side sets only.
+- "stop_p": before Ryu approves the guard columns. No held-out table or array is opened (the brief): check 5 waits,
+  and check 6 counts the tune-side sets only.
 - "rehearse": the rules amendment is at HEAD. Held-out splits give item_id, in_gate_pool and is_multiturn only:
-  check 3 still compares bytes, check 5 reads the flags, check 6 counts the tune-side sets.
-- "run": the held-out run. Check 3 runs check_tagged_memo in full, check 6 counts every set, and check 7 requires the
-  approved rehearsal.
+  check 5 reads the flags, check 6 counts the tune-side sets.
+- "run": the held-out run. Check 6 counts every set, and check 7 requires the approved rehearsal.
+
+Check 3 compares bytes at every stage (Ryu's ruling on STOP P departure 1, 2026-12-16): items.parquet, every .ids
+file and the build commit against memo section 17, the build's dirty flag, and the working memo against the tag. It
+never reads a row, so no held-out row is read outside GateInputs at any stage. check_tagged_memo, which reads item_id
+and cell of every split straight from items.parquet, is left unchanged for the earlier steps and is not called here.
 """
 
 from __future__ import annotations
@@ -96,8 +99,8 @@ def check_prereg_and_amendments(repo: Path, stage: str) -> tuple[dict, dict | No
 
 
 def memo_bytes_problems(memo_text: str, processed: Path) -> tuple[list[str], int]:
-    """Check 3 before the held-out run: items.parquet, every .ids file and the build commit against memo section 17,
-    as bytes. No row of any table is read."""
+    """Check 3 at every stage: items.parquet, every .ids file and the build commit against memo section 17, as bytes,
+    and the build's dirty flag. No row of any table is read."""
     hashes = memo_hashes(memo_text)
     processed = Path(processed)
     problems, compared = [], 0
@@ -120,21 +123,16 @@ def memo_bytes_problems(memo_text: str, processed: Path) -> tuple[list[str], int
 
 
 def check_memo_and_config(repo: Path, paths, cfg: dict, gate: dict, pool: dict | None, rules: dict | None, stage: str) -> dict:
-    """Check 3: the memo against build c9c2c6e (bytes only before the run; check_tagged_memo in full at the run), the
-    working memo identical to the tag, and the config against the memo and both amendments."""
+    """Check 3: the memo against build c9c2c6e as bytes, at every stage (no row is read), the working memo identical
+    to the tag, and the config against the memo and both amendments."""
     from amon.cascade.counts_config import counts_config_problems
-    from amon.memo import check_tagged_memo
 
     memo_text = tagged_file(MEMO_PATH, repo)
-    if stage == "run":
-        checked = check_tagged_memo(repo, paths.processed)
-        problems, compared, how = list(checked["problems"]), checked["compared"], "check_tagged_memo"
-    else:
-        problems, compared = memo_bytes_problems(memo_text, paths.processed)
-        how = "bytes: items.parquet, every .ids and the build commit against memo section 17"
-        working = Path(repo) / MEMO_PATH
-        if not working.is_file() or working.read_bytes() != memo_text.encode():
-            problems.insert(0, f"the working copy of {MEMO_PATH} differs from the tag")
+    problems, compared = memo_bytes_problems(memo_text, paths.processed)
+    how = "bytes: items.parquet, every .ids and the build commit against memo section 17"
+    working = Path(repo) / MEMO_PATH
+    if not working.is_file() or working.read_bytes() != memo_text.encode():
+        problems.insert(0, f"the working copy of {MEMO_PATH} differs from the tag")
     problems += counts_config_problems(cfg, gate, memo_text, pool["text"] if pool else None)
     if rules is not None and cfg["language_groups"]["sha256"] not in rules["text"]:
         problems.append("the rules amendment does not record the language-group file's SHA-256")
