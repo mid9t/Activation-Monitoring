@@ -44,13 +44,13 @@ PREFLIGHT_CHECK_NAMES = ("tree_and_outputs", "prereg_and_amendments", "memo_and_
 VERIFY_CHECK_NAMES = ("inputs", "amendments", "rehearsal", "pool", "sets", "recount", "a_against_b", "five_against_ten",
                       "parts_add_up", "intervals", "deff_and_gain", "side_results", "determinism", "guard", "outputs",
                       "seal_and_manifest")
-STORE_CHECKS_IN_PART1 = ("sets", "recount", "a_against_b", "five_against_ten", "parts_add_up", "intervals", "deff_and_gain",
-                         "side_results")
+# Part 1 runs every verify check but "rehearsal", which needs the approved rehearsal block (test_check_3_rehearsal).
+STORE_CHECKS_IN_PART1 = tuple(name for name in VERIFY_CHECK_NAMES if name != "rehearsal")
 SYNTHETIC_STORES = ("probe", "guard", "items", "language")
 REHEARSAL_CHECK_NAMES = (
     "planted_counts", "deff_clustered", "deff_even_flagged", "deff_equal_is_one", "fault_multiturn_in_pool", "fault_b_in_pool",
     *(f"fault_changed_byte_{store}" for store in SYNTHETIC_STORES), *(f"store_{name}" for name in STORE_CHECKS_IN_PART1),
-    "second_process_same_bytes", "seal_allowlist",
+    "second_process_same_bytes", "seal_allowlist", "preflight_pool",
     "known_facts", "second_implementation", "heldout_reads_flags_only", "no_group_id_in_outputs",
 )
 CHECK_NAMES = frozenset({*PREFLIGHT_CHECK_NAMES, *VERIFY_CHECK_NAMES, *REHEARSAL_CHECK_NAMES})
@@ -59,10 +59,10 @@ MAX_CHECK_ID = 16
 # Timing laps, by the names the stage gives them; a lap value is seconds.
 LAP_NAMES = frozenset({"synthetic_build", "synthetic_run", "synthetic_second_process", "deff_cases", "synthetic_checks",
                        "tune_read", "tune_side", "tune_second_process", "tune_checks", "heldout_read", "counts",
-                       "second_process", "verify"})
+                       "second_process", "verify", "synthetic_verify"})
 SEAL_SPLITS = frozenset({"trainval", "tune", "pipeline", "heldout_A1", "heldout_A2", "heldout_B", "heldout_C"})
 CONDITION_A_SETS = frozenset({"tune_adversarial", "A", "B", "C"})
-PROJECTION_BASIS = "part 1 at the study's size with its second process, plus part 2's reads"
+PROJECTION_BASIS = "part 1 at the study's size with its second process and verify, plus part 2's reads"
 POOL_VIEW_KEYS = ("a1_in", "a2_in", "a2_out", "a", "heldout_B_true", "heldout_C_true")
 
 class StoreError(RuntimeError):

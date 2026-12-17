@@ -195,7 +195,7 @@ STOP_Q_OK = {
     "row_counts": {"tune": 87114, "heldout_B": 20224},
     "timings": {"synthetic": {"synthetic_build": 1.5}, "tune_side": {"tune_read": 2.0}},
     "memory": {"peak_rss_mb": 900.5, "second_process_peak_mb": 800.0},
-    "projection": {"full_run_seconds": 60.0, "basis": "part 1 at the study's size with its second process, plus part 2's reads"},
+    "projection": {"full_run_seconds": 60.0, "basis": "part 1 at the study's size with its second process and verify, plus part 2's reads"},
     "reads": [{"split": "heldout_A2", "columns": ["in_gate_pool", "is_multiturn", "item_id"], "purpose": "step06_counts"}],
     "hashes": {"rehearsal.json": "c" * 64}, "rehearsal_sha256": "c" * 64, "rehearsed_commit": "a" * 40,
     "rules_amendment": "d" * 40, "pool_amendment": "e" * 40, "started": "2026-12-17T00:00:00.5+00:00",

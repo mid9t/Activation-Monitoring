@@ -173,3 +173,62 @@ def test_barred_step05_reports_are_never_opened(fx, monkeypatch):
     stage06(fx, fx.module, "run")
     monkeypatch.undo()
     assert not [p for p in seen if "removed_items" in p or "step05/layers" in p]
+
+
+# --- STOP Q fix 4: part 1 rehearses every verify check it can ----------------------------------------------------
+
+
+def test_part1_runs_every_verify_check_but_rehearsal(fx):
+    from amon.cascade.counts_store import LAP_NAMES, PROJECTION_BASIS, STORE_CHECKS_IN_PART1, VERIFY_CHECK_NAMES
+
+    stop_q = stage06(fx, fx.module, "rehearse")
+    assert stop_q["pass"] is True
+    names = [c["check"] for c in stop_q["parts"]["synthetic"]["checks"]]
+    assert {f"store_{name}" for name in VERIFY_CHECK_NAMES if name != "rehearsal"} <= set(names)
+    assert "store_rehearsal" not in names and "preflight_pool" in names
+    assert set(STORE_CHECKS_IN_PART1) == set(VERIFY_CHECK_NAMES) - {"rehearsal"} and len(STORE_CHECKS_IN_PART1) == 15
+    assert "synthetic_verify" in stop_q["timings"]["synthetic"] and set(stop_q["timings"]["synthetic"]) <= LAP_NAMES
+    assert stop_q["projection"]["basis"] == PROJECTION_BASIS and "verify" in PROJECTION_BASIS
+    assert stop_q["projection"]["full_run_seconds"] >= stop_q["timings"]["synthetic"]["synthetic_verify"]
+    # The synthetic store went through run_verify: its report holds all sixteen checks.
+    report = json.loads((fx.cpaths.reports_dir / "rehearsal_synthetic" / "store" / "verify" / "report.json").read_text())
+    assert [c["name"] for c in report["checks"]] == list(VERIFY_CHECK_NAMES)
+
+
+def test_part1_leak_scan_catches_a_planted_user_id(fx, monkeypatch):
+    """A synthetic user id written into an allowed column of items_C is caught by part 1's verify check 15."""
+    from amon.cascade import counts_build as cb
+
+    real = cb.item_table
+
+    def leaky(frame, called, columns):
+        out = real(frame, called, columns)
+        if "user_id" in frame.columns and len(out):
+            out.loc[out.index[0], "language"] = "x" + str(frame["user_id"].iloc[0]) + "x"
+        return out
+
+    monkeypatch.setattr(cb, "item_table", leaky)
+    stop_q = stage06(fx, fx.module, "rehearse")
+    checks = {c["check"]: c["pass"] for c in stop_q["parts"]["synthetic"]["checks"]}
+    assert checks["store_outputs"] is False and stop_q["pass"] is False
+    assert checks["store_recount"] is True
+
+
+def test_synthetic_ids_are_hex_at_the_study_size():
+    import re
+
+    from amon.cascade.counts_config import load_counts_config
+    from amon.cascade.counts_synthetic import build
+
+    cfg = load_counts_config(ROOT / "configs" / "gate1_counts.yaml")
+    # Invented thresholds in the study's order: t0_10 < t0 < t_star < t1 = t1_10.
+    t = {"tau_llm": 3.5, "t0_10": -1.8, "t0": -1.3, "t_star": -0.79, "t1": -0.78, "t1_10": -0.78}
+    syn = build(cfg, t, case="clustered")
+    hexed = re.compile(r"[0-9a-f]{64}")
+    users = syn.frames["heldout_C"]["user_id"]
+    tune = syn.frames["tune"]
+    groups = tune.loc[tune["cell"] == cfg["descriptive"]["tune"]["wildchat_cell"], "group_id"]
+    for values in (users, groups):
+        assert values.map(lambda v: bool(hexed.fullmatch(v))).all()
+        assert values.nunique() >= 20000
+    assert not set(users) & set(groups)

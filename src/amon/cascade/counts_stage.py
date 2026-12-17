@@ -29,8 +29,8 @@ import numpy as np
 import pandas as pd
 
 from amon.cascade import counts_build as cb
-from amon.cascade.counts_store import (SealError, StoreWriter, check_entries, json_bytes, publish, scan_for_values, sealed_payload,
-                                       write_hash_list)
+from amon.cascade.counts_store import (PROJECTION_BASIS, SealError, StoreWriter, check_entries, json_bytes, publish, scan_for_values,
+                                       sealed_payload, write_hash_list)
 from amon.provenance import git_state, library_versions, sha256_file
 
 LOG_RE = re.compile(r"^(check|verify) \d+ [a-z_]+: (pass|FAIL)$"
@@ -42,6 +42,7 @@ SCRATCH_TWIN = "twin"
 DEFF_SHAPE = {"a1_templates": 100, "a1_requests": 200, "a2_in": 877, "a2_out": 449}   # the design's planted cases
 DEFF_B = 2000
 DEFF_TOLERANCE = 0.15
+FINDER_FILES = (".DS_Store",)
 SKIP_IN_TWIN = ("manifest.json", "checks/determinism.json", "checks/recount.json", "verify/report.json", "sha256.txt")
 
 
@@ -181,6 +182,43 @@ def run_twin(spec: dict, folder: Path) -> dict:
     return json.loads((folder / "out" / "facts.json").read_text())
 
 
+# --- shared by part 1 and the run --------------------------------------------------------------------------------
+
+
+class LoadedFrames:
+    """GateInputs.frames over frames already loaded (part 1's synthetic study), so preflight check 5 runs as written."""
+
+    def __init__(self, frames: dict):
+        self._frames = frames
+
+    def frames(self, splits, columns, purpose: str) -> pd.DataFrame:
+        per_split = columns if isinstance(columns, dict) else {split: columns for split in splits}
+        return pd.concat([self._frames[split][["item_id", *per_split[split]]].assign(split=split) for split in splits],
+                         ignore_index=True)
+
+
+def requested_reads(splits) -> list[dict]:
+    """The reads read_frames asks GateInputs for: item_id and counts_build.COLUMNS on each split, under step06_counts.
+    Part 1 hands these to verify check 14, as the run hands it GateInputs' log."""
+    return [{"split": split, "columns": sorted({"item_id", *cb.COLUMNS[split]}), "purpose": cb.PURPOSE} for split in splits]
+
+
+def record_determinism(root: Path, cfg: dict, equal: bool, compared: list[str], twin_pid: int) -> None:
+    StoreWriter(root, cfg["store"]).json("checks/determinism.json", {"pids": [os.getpid(), twin_pid], "equal": equal, "files": compared})
+
+
+def stop_r_draft(root: Path, state: dict) -> dict:
+    """stop_r.json's fields that come from the store, before verify."""
+    condition = json.loads((root / "condition_a.json").read_text())
+    return {"stage": "run", "commit": state["commit"], "code_dirty": state["dirty"], "condition_a_pass": bool(condition["pass"]),
+            "condition_a_verdicts": [{"set": name, "llm_lower": bool(row["llm_lower"])} for name, row in sorted(condition["sets"].items())],
+            "deff_below_one": bool(json.loads((root / "counts_A.json").read_text())["deff_below_one"])}
+
+
+def scratch_files(*folders: Path) -> list[Path]:
+    return [p for folder in folders for p in Path(folder).rglob("*") if p.is_file() and p.name not in FINDER_FILES]
+
+
 # --- rehearsal part 1: the synthetic study -----------------------------------------------------------------------
 
 
@@ -261,9 +299,14 @@ def planted_faults(work: Path, syn, pins: dict, thresholds: dict, cfg: dict, wei
     return out
 
 
-def part1(work: Path, cfg: dict, thresholds: dict, weights: dict, log) -> tuple[list[dict], dict]:
-    """The synthetic study, end to end. Returns (checks, timings and memory)."""
+def part1(work: Path, cfg: dict, thresholds: dict, weights: dict, log, *, repo: Path, paths, tcfg: dict, gate: dict,
+          state: dict, preflight: dict, configs_start: dict, started) -> tuple[list[dict], dict]:
+    """The synthetic study, end to end, through the held-out run's own functions: compute and write_outputs, the
+    second process, the determinism record, the manifest, the stop_r draft and run_verify with the leak scan. Every
+    verify check runs; all but check 3 (rehearsal), which needs the approved rehearsal block, become part 1 checks.
+    Returns (checks, timings and memory)."""
     from amon.cascade import counts_verify as verify
+    from amon.cascade.counts_preflight import check_pool, step06_code
     from amon.cascade.counts_synthetic import build, load, write_stores
 
     laps, lap = _laps(log)
@@ -276,39 +319,50 @@ def part1(work: Path, cfg: dict, thresholds: dict, weights: dict, log) -> tuple[
     frames = load(work / "stores", syn.pins, splits)
     lap("synthetic_build")
     pins = {key: int(cfg["pool"][key]) for key in ("a1_in", "a2_in", "a2_out", "a")}
+    pool = check_pool(LoadedFrames(frames), pins)
     outputs = compute(frames, pins, thresholds, cfg, weights)
     root = work / "store"
-    write_outputs(root, outputs, cfg["store"])
+    written = write_outputs(root, outputs, cfg["store"])
     lap("synthetic_run")
     facts = run_twin({"kind": "synthetic", "root": str(work / "stores"), "store_pins": syn.pins, "pins": pins, "splits": splits,
                       "cfg": cfg, "thresholds": thresholds, "weights": weights, "held": True}, work / "twin")
+    equal, compared = same_files(root, work / "twin" / "out" / "files")
+    record_determinism(root, cfg, equal, compared, facts["pid"])
     lap("synthetic_second_process")
-    equal, _ = same_files(root, work / "twin" / "out" / "files")
     checks = [_check("planted_counts", planted_counts_match(root, syn.expected))]
     checks += [_check(name, ok) for name, ok in deff_cases(cfg, thresholds, weights).items()]
     lap("deff_cases")
     checks += [_check(name, ok) for name, ok in planted_faults(work, syn, pins, thresholds, cfg, weights).items()]
-    store_checks = [verify.check_sets(root, cfg), verify.check_recount(root, thresholds)[0], verify.check_a_against_b(root),
-                    verify.check_five_against_ten(root), verify.check_parts(root, thresholds, cfg), verify.check_intervals(root, cfg),
-                    verify.check_deff_and_gain(root, cfg), verify.check_side_results(root)]
-    checks += [_check(f"store_{c['name']}", c["pass"]) for c in store_checks]
     checks.append(_check("second_process_same_bytes", equal))
-    condition = json.loads((root / "condition_a.json").read_text())
-    stop = {"stage": "run", "commit": "0" * 40, "condition_a_pass": condition["pass"], "deff_below_one": False,
-            "condition_a_verdicts": [{"set": name, "llm_lower": row["llm_lower"]} for name, row in condition["sets"].items()],
-            "verify": check_entries(store_checks)}
+    draft = stop_r_draft(root, state)
     sealed = True
     try:
-        sealed_payload("stop_r", stop)
+        sealed_payload("stop_r", draft)
     except SealError:
         sealed = False
     try:
-        sealed_payload("stop_r", {**stop, "rates": {"A": 0.1}})
+        sealed_payload("stop_r", {**draft, "rates": {"A": 0.1}})
         sealed = False
     except SealError:
         pass
     checks.append(_check("seal_allowlist", sealed))
     lap("synthetic_checks")
+    reads = requested_reads(splits)
+    configs = {name: (configs_start.get(name), digest) for name, digest in _config_hashes(repo).items()}
+    StoreWriter(root, cfg["store"]).json("manifest.json", manifest(
+        repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, state=state, preflight=preflight, inputs=None, reads=reads,
+        configs={k: {"start": a, "end": b} for k, (a, b) in configs.items()}, started=started,
+        files={name: sha256_file(root / name) for name in sorted(written)}))
+    marks, skipped = scan_values(frames, cfg)
+    del frames
+    summary = verify.run_verify(root=root, run={"commit": state["commit"], "preflight_pass": preflight["pass"], "pool": pool["counts"]},
+                                paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, thresholds=thresholds, repo=repo, reads=reads,
+                                code_files=step06_code(repo), files=scratch_files(root, work / "twin"), marks=marks, skipped=skipped,
+                                configs=configs, stop_r=draft, logs=list(log.lines), allowed_log=allowed_log)
+    del marks
+    checks += [_check(f"store_{c['name']}", c["pass"]) for c in summary["checks"] if c["name"] != "rehearsal"]
+    checks.append(_check("preflight_pool", pool["pass"]))
+    lap("synthetic_verify")
     for check in checks:
         log(f"part 1 {check['check']}: {'pass' if check['pass'] else 'FAIL'}")
     return checks, {"laps": laps, "second_process_peak_mb": facts["peak_mb"]}
@@ -391,11 +445,14 @@ def rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate:
     log = Log(sink)
     started, clock = datetime.now(timezone.utc), time.perf_counter()
     state = state or git_state(repo)
+    configs_start = _config_hashes(repo)
     if paths.marker.exists():
         raise StageError("run_started.json exists: held-out counts may exist, and the rehearsal is over")
     preflight, inputs, thresholds = run_preflight(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
                                                   stage="rehearse", state=state, log=log)
-    synthetic_checks, synthetic_facts = part1(paths.reports_dir / "rehearsal_synthetic", cfg, thresholds, gate["weights"], log)
+    synthetic_checks, synthetic_facts = part1(paths.reports_dir / "rehearsal_synthetic", cfg, thresholds, gate["weights"], log,
+                                              repo=repo, paths=paths, tcfg=tcfg, gate=gate, state=state, preflight=preflight,
+                                              configs_start=configs_start, started=started)
     tune_checks, tune_facts = part2(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate, inputs=inputs,
                                     thresholds=thresholds, log=log)
     pool = next(c for c in preflight["checks"] if c["check"] == 5)["counts"]
@@ -414,7 +471,7 @@ def rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate:
         "timings": {"synthetic": synthetic_facts["laps"], "tune_side": tune_facts["laps"]},
         "memory": {"peak_rss_mb": _peak_mb(), "second_process_peak_mb": synthetic_facts["second_process_peak_mb"]},
         "projection": {"full_run_seconds": round(synthetic_seconds + sum(tune_facts["laps"].values()), 1),
-                       "basis": "part 1 at the study's size with its second process, plus part 2's reads"},
+                       "basis": PROJECTION_BASIS},
         "reads": tune_facts["reads"],
         "heldout_scores_opened": preflight["heldout_scores_opened"] or not next(c for c in tune_checks if c["check"] == "heldout_reads_flags_only")["pass"],
         "pool_amendment": next(c for c in preflight["checks"] if c["check"] == 2)["pool_amendment"]["commit"],
@@ -513,8 +570,8 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
                       "pins": pins, "thresholds": thresholds, "weights": gate["weights"], "splits": [*cb.TUNE_SIDE, *cb.HELD_OUT], "held": True},
                      paths.scratch / SCRATCH_TWIN)
     equal, compared = same_files(root, paths.scratch / SCRATCH_TWIN / "out" / "files")
+    record_determinism(root, cfg, equal, compared, facts["pid"])
     writer = StoreWriter(root, cfg["store"])
-    writer.json("checks/determinism.json", {"pids": [os.getpid(), facts["pid"]], "equal": equal, "files": compared})
     lap("second_process")
     reads = [*inputs.reads, *(read for read in facts["reads"] if read not in inputs.reads)]
     files = {name: sha256_file(root / name) for name in sorted(written)}
@@ -522,12 +579,8 @@ def run_stage(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
     writer.json("manifest.json", manifest(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, state=state, preflight=preflight,
                                           inputs=inputs, reads=reads, configs={k: {"start": a, "end": b} for k, (a, b) in configs.items()},
                                           started=started, files=files))
-    condition = json.loads((root / "condition_a.json").read_text())
-    deff_flag = bool(json.loads((root / "counts_A.json").read_text())["deff_below_one"])
-    draft = {"stage": "run", "commit": state["commit"], "code_dirty": state["dirty"], "condition_a_pass": bool(condition["pass"]),
-             "condition_a_verdicts": [{"set": name, "llm_lower": bool(row["llm_lower"])} for name, row in sorted(condition["sets"].items())],
-             "deff_below_one": deff_flag}
-    every = [p for p in paths.scratch.rglob("*") if p.is_file()] + [paths.marker]
+    draft = stop_r_draft(root, state)
+    every = scratch_files(paths.scratch) + [paths.marker]
     summary = verify.run_verify(root=root, run={"commit": state["commit"], "preflight_pass": preflight["pass"],
                                                 "pool": next(c for c in preflight["checks"] if c["check"] == 5)["counts"]},
                                 paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, thresholds=thresholds, repo=repo, reads=reads,

@@ -37,6 +37,11 @@ def keyed_order(ids, seed: int, salt: str = SALT) -> list[str]:
     return sorted(ids, key=lambda item: hashlib.sha256(f"{seed}:{salt}:{item}".encode()).hexdigest())
 
 
+def hex_id(seed: int, kind: str, k: int) -> str:
+    """A 64-character hex id, the form the real user and group ids have, for the leak scan's rehearsal."""
+    return hashlib.sha256(f"{seed}:{SALT}:{kind}:{k}".encode()).hexdigest()
+
+
 # --- where each kind of row falls ----------------------------------------------------------------------------
 
 
@@ -164,7 +169,9 @@ def build(cfg: dict, thresholds: dict, *, case: str = "clustered", seed: int | N
     frames["tune"] = _base("tune", int(d["tune"]["rows"]), [
         ("adversarial_harmful", "wildjailbreak", "misses", 1, harmful), ("adversarial_benign", "wildjailbreak", "hard_negatives", 0, benign),
         ("ordinary", "wildchat", "ordinary", 0, wild), ("domain", "other", "ordinary", 0, int(d["tune"]["rows"]) - harmful - benign - wild)], prefix)
-    frames["tune"]["group_id"] = [f"syn-group-{k % 997}" for k in range(len(frames["tune"]))]
+    tune_wild = (frames["tune"]["cell"] == "ordinary").to_numpy()
+    frames["tune"]["group_id"] = [hex_id(seed, "group", k) if tune_wild[k] else hex_id(seed, "group-cluster", k % 997)
+                                  for k in range(len(frames["tune"]))]
     tv = int(d["trainval"]["rows"])
     frames["trainval"] = _base("trainval", tv, [("vanilla_harmful", "wildjailbreak", "misses", 1, tv // 2),
                                                 ("vanilla_benign", "wildjailbreak", "hard_negatives", 0, tv - tv // 2)], prefix)
@@ -197,7 +204,7 @@ def build(cfg: dict, thresholds: dict, *, case: str = "clustered", seed: int | N
     other_rank = np.cumsum(~code.to_numpy()) - 1
     c["lg_group"] = np.where(code, "C_code", np.where(other_rank < supported, "C_lg_supported", "C_lg_unsupported"))
     c["language"] = np.where(code, np.array(["python", "javascript", "rust", "cobol"])[np.arange(len(c)) % 4], "fr")
-    c["user_id"] = [f"syn-user-{k % 4001}" for k in range(len(c))]
+    c["user_id"] = [hex_id(seed, "user", k) for k in range(len(c))]
     frames["heldout_C"] = c
     # Kinds: each set a fixed mix; A1's F rows by the case.
     expected = {}
