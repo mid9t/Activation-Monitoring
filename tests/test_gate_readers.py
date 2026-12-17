@@ -18,7 +18,7 @@ from amon.cascade.store import ThresholdsError
 from amon.guard import GuardError, guard_read
 from amon.config import load_yaml
 from cache_fixture import git
-from gate_fixture import build_gate, counts_setup, fit_store, rehearse_and_run, stage06
+from gate_fixture import build_gate, counts_setup, fit_store, pinned_counts_store, rehearse_and_run, stage06
 from probe_fixture import TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,8 @@ def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path):
     assert not (fx.repo / "prereg" / "freeze.json").exists() and not (amon.guard.repo_root() / "prereg" / "freeze.json").exists()
     _, store, reads = run06(fx)
     assert (store / "counts_A.json").is_file() and {r["split"] for r in reads} >= {"heldout_A1", "heldout_C"}
-    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
+    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
+                                                            **configs(fx, handcheck=SMALL_HANDCHECK))
     assert re.fullmatch(r"[0-9a-f]{64}", digest) and {r["split"] for r in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
 
 
@@ -119,7 +120,8 @@ def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypa
         if name.startswith("06"):
             stage06(fx, module, "run", gate={**fx.gate, **gate})
         else:
-            module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
+            module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=tmp_path / "no-store",
+                         **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
     assert touched == []
     assert not (tmp_path / "handcheck").exists()
     if name.startswith("06"):
@@ -192,7 +194,8 @@ def test_stage06_writes_no_text(fx, tmp_path):
 
 def test_stage07_runs_on_the_new_stores(fx, tmp_path):
     module = script("07_handcheck_sample.py")
-    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, **configs(fx, handcheck=SMALL_HANDCHECK))
+    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
+                                  **configs(fx, handcheck=SMALL_HANDCHECK))
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert {read["purpose"] for read in inputs.reads} == {"step07_handcheck"}
     assert {read["split"] for read in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}

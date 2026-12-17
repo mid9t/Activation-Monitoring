@@ -326,3 +326,20 @@ def rehearse_and_run(fx: SimpleNamespace, module) -> tuple[dict, dict]:
     stop_q = stage06(fx, module, "rehearse")
     approve_rehearsal(fx)
     return stop_q, stage06(fx, module, "run")
+
+
+def pinned_counts_store(fx: SimpleNamespace, passed: bool = True, *, commit: bool = True) -> Path:
+    """A counts store holding only condition_a.json with the given verdict, and (with `commit`) the hash amendment
+    pinning its sha256.txt, as at STOP R. Stage 07 reads nothing else from it."""
+    from amon.cascade.counts_store import write_hash_list
+
+    store = fx.data / "gate1" / "c9c2c6e" / "counts-pinned"
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "condition_a.json").write_text(json.dumps({"pass": passed, "verdict": {"pass": passed}}) + "\n")
+    digest = write_hash_list(store)
+    if commit:
+        (fx.repo / "prereg" / "amendments" / "2026-12-20-step06-counts.md").write_text(
+            f"# Amendment 2026-12-20: the step 06 counts\n\n```text\n{digest}  counts/sha256.txt\n```\n")
+        git(fx.repo, "add", "-A")
+        git(fx.repo, "commit", "-q", "-m", "hash amendment")
+    return store

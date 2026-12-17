@@ -194,3 +194,13 @@ def counts_paths(cfg: dict, tcfg: dict, data_root: Path | None = None) -> Counts
         reports_dir=Path(cfg["reports_dir"]),
         language_file=Path(cfg["language_groups"]["file"]),
     )
+
+
+def counts_store_under(data_root: Path, repo: Path | None = None) -> Path:
+    """The counts store under a given data root: gate1_counts.yaml's output_root with ${AMON_DATA} replaced by it."""
+    from amon.config import load_yaml
+
+    raw = load_yaml(Path(repo) / "configs" / "gate1_counts.yaml" if repo else configs_dir() / "gate1_counts.yaml")["output_root"]
+    if not raw.startswith("${AMON_DATA}/"):
+        raise ValueError("gate1_counts.yaml output_root does not start with ${AMON_DATA}/")
+    return Path(data_root) / raw[len("${AMON_DATA}/"):]
