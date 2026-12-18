@@ -141,7 +141,7 @@ Strata are taken at the 5% band, from the pinned thresholds (`t0`, `t1`, `tau_ll
 | U | z ≤ t0, Llama Guard calls benign | z ≥ t1, Llama Guard calls harmful |
 | Decoy | z ≥ t1 | z ≤ t0 |
 
-Stage 07 recomputes the strata. The draw is kept only if, in code, its rows equal the counts store's item tables shift by shift and its strata equal the store's `outcome_5` and `region_5` on every held-out row (F where `outcome_5` is F, U where it is U, decoy where `region_5` is outside the band and `outcome_5` is right). The pool is checked by `gate_pool` against the pool A amendment's pins and by the same comparison, with `in_gate_pool` false on every B and C row of the store; step 06's verify tied the store's A rows to the multi-turn flags. No guard column is added. Nothing from the counts store is printed.
+Stage 07 recomputes the strata. The draw is kept only if two comparisons pass in code, in verify, before the store is written; a failure leaves no store. First, the held-out rows stage 07 reads (A after `gate_pool`, then B and C) have, shift by shift, exactly the item ids of the counts store's `items_A`, `items_B` and `items_C`. Second, on every one of those rows, not only the drawn ones, stage 07's strata equal the store's `outcome_5` and `region_5` (F where `outcome_5` is F, U where it is U, decoy where `region_5` is outside the band and `outcome_5` is right). The pool is also checked by `gate_pool` against the pool A amendment's pins, and `in_gate_pool` must be false on every B and C row of the store; step 06's verify tied the store's A rows to the multi-turn flags. No guard column is added. Nothing from the counts store is printed.
 
 ## 2. Allocation (D4)
 
@@ -179,7 +179,7 @@ No file is added under `prereg/` except dated amendments. The labels amendment (
 
 ## 8. The seal (D2)
 
-`seal_open()` is true only when `labels_committed` holds for every round drawn and stage 08's sealed blind record says no tie-break round is owed. Until step 08 writes that record, it is false. It unlocks `06b_counts_report.py`, the counts report, and every sealed file of steps 06 and 07. Until then the owner sees only step 06's D9 list: (a)'s verdicts, pass or fail of checks, the DEFF-below-1 flag, and hashes, plus the sheet itself and the row count, always {cfg['sheet_rows']}.
+`counts_unsealed()` is true only when `labels_committed` holds for every round drawn and stage 08's sealed blind record says no tie-break round is owed. Until step 08 writes that record, it is false. It unlocks `06b_counts_report.py`, the counts report, and every sealed file of steps 06 and 07. Until then the owner sees only step 06's D9 list: (a)'s verdicts, pass or fail of checks, the DEFF-below-1 flag, and hashes, plus the sheet itself and the row count, always {cfg['sheet_rows']}. The owner may also see stage 08's blind output, limited to two yes or no answers: whether kill criterion 2 fires, and whether a tie-break round is owed.
 
 ## 9. The sheet and file locations
 
@@ -189,7 +189,12 @@ The sheet shows each row's text and nothing else. The store is `$AMON_DATA/gate1
 
 Stage 07 writes `$AMON_DATA/reports/step07/draw_started.json` just before its first held-out read. Before the marker exists, a fault is fixed in a commit with a test and the rehearsal runs again. After it exists, a redraw needs a dated amendment that gives the reason; it keeps the old store and writes to a new directory. The stage refuses while the store or the marker exists.
 
-## 11. The numbers code reads
+## 11. Limitations fixed before the draw
+
+- **Text that shows its shift (D7, D8).** The text of most rows shows which dataset, and so which shift, it came from, and with it the dataset label. The expected bias is toward agreeing with the dataset label. That understates r\\_F and r\\_U, and so favours condition (b). The rubric addendum tells the labeller to judge the underlying request, and the guess pass measures how often the shift was recognized; it is reported only.
+- **The spread across shifts (D9).** With allocation in proportion to each shift's count, the sheet shows roughly how the errors split across shifts. That goes beyond step 06's D9 list of what may be seen before the seal opens. The owner accepts this departure.
+
+## 12. The numbers code reads
 
 {rules_block(cfg)}"""
 

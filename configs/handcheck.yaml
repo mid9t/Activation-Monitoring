@@ -73,7 +73,7 @@ labels:
 # D12: one sitting of about two hours, one break of up to 15 minutes after row 45.
 sitting: {hours: 2, break_after_row: 45, break_minutes: 15}
 
-# What may leave the seal before seal_open() (step 06's D9 and this step's output allowlist): pass or fail per check,
+# What may leave the seal before counts_unsealed() (step 06's D9 and this step's output allowlist): pass or fail per check,
 # hashes, commits, timings, file names, and the fixed row count 90. Nothing per shift, per stratum or per item.
 allowlist:
   row_count: 90

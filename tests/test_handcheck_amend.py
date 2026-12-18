@@ -27,7 +27,7 @@ def test_rules_draft_matches_config(cfg):
     assert rules_problems(cfg, text) == []
     assert parse_rules(text)["supplement F"] == "15" and parse_rules(text)["salt sheet"] == "handcheck_sheet"
     for phrase in ("These rules were fixed before any hand-check row was drawn.", "B passes condition (b) only if it passes",
-                   "labels_committed(round)", "seal_open()", "draw_started.json", "<date>-step07-round2-labels.md",
+                   "labels_committed(round)", "counts_unsealed()", "draw_started.json", "<date>-step07-round2-labels.md",
                    "hc_id,label,note", "hc_id,guess", "byte for byte", "Decoys never enter r\\_F or r\\_U",
                    "ties to A, then B, then C", "outcome_5", "region_5", "No guard column is added"):
         assert phrase in text, phrase

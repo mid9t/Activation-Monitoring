@@ -250,7 +250,7 @@ LINE_FORMS = (
     re.compile(rf"rows: {ROW_COUNT}"),
     re.compile(r"lap [a-z_]+: \d+(\.\d+)? s"),
     re.compile(r"wrote [\w./-]+\.(json|csv|txt|md|html|log)"),
-    re.compile(r"(preflight|rehearse|draw|verify|labels_committed|seal_open): (pass|FAIL|start|done|false|true)"),
+    re.compile(r"(preflight|rehearse|draw|verify|labels_committed|counts_unsealed): (pass|FAIL|start|done|false|true)"),
     re.compile(r"STOP [TUVW]: see [\w./-]+\.md"),
 )
 
