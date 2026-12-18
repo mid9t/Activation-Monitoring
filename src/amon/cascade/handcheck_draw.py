@@ -115,7 +115,7 @@ def allocate(counts: dict, n: int, floor: int, order=("A", "B", "C")) -> dict:
     a = {s: min(int(floor), c[s]) if c[s] > 0 else 0 for s in order}
     remaining = int(n) - sum(a.values())
     if remaining < 0:
-        raise ValueError("the floors exceed the stratum's number")
+        raise DrawError("allocation")                  # the floors exceed the stratum's number
     while remaining > 0:
         open_ = [s for s in order if c[s] - a[s] > 0]
         if not open_:

@@ -18,7 +18,8 @@ from amon.cascade.store import ThresholdsError
 from amon.guard import GuardError, guard_read
 from amon.config import load_yaml
 from cache_fixture import git
-from gate_fixture import build_gate, counts_setup, fit_store, pinned_counts_store, rehearse_and_run, stage06
+import handcheck_fixture as hf
+from gate_fixture import build_gate, counts_setup, fit_store, rehearse_and_run, stage06
 from probe_fixture import TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +48,6 @@ def configs(fx, **gate):
     return {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, **gate}, "paths": fx.paths, "language": fx.language}
 
 
-SMALL_HANDCHECK = {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}
 
 
 def opened(fx, **kw):
@@ -72,15 +72,22 @@ def run06(fx, out=None):
     return module, store, json.loads((store / "manifest.json").read_text())["reads"]
 
 
-def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path):
+def test_stages_06_and_07_run_without_the_freeze(fx, tmp_path, monkeypatch):
     """Gate 1 comes before the Freeze: with the second amendment, the config and thresholds.json in agreement, both
     stages run and no prereg/freeze.json exists anywhere they look."""
     assert not (fx.repo / "prereg" / "freeze.json").exists() and not (amon.guard.repo_root() / "prereg" / "freeze.json").exists()
     _, store, reads = run06(fx)
     assert (store / "counts_A.json").is_file() and {r["split"] for r in reads} >= {"heldout_A1", "heldout_C"}
-    inputs, digest = script("07_handcheck_sample.py").stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
-                                                            **configs(fx, handcheck=SMALL_HANDCHECK))
-    assert re.fullmatch(r"[0-9a-f]{64}", digest) and {r["split"] for r in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+    from amon.cascade import handcheck_config
+
+    monkeypatch.setattr(handcheck_config, "handcheck_config_problems", lambda cfg, gate, memo: [])
+    hc = hf.setup(fx)
+    hf.patch_text(monkeypatch)
+    hf.approve(hc)
+    stop = hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    assert re.fullmatch(r"[0-9a-f]{64}", stop["key_sha256"]) and stop["pass"]
+    reads = json.loads((hc.paths.round_dir(1) / "sealed" / "manifest.json").read_text())["reads"]
+    assert {r["split"] for r in reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
 
 
 def _break(fx, case: str) -> dict:
@@ -106,6 +113,12 @@ def _break(fx, case: str) -> dict:
 def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypatch, name, case):
     if name.startswith("06"):
         counts_setup(fx)                 # the counts config and rules amendment, before anything is watched
+    else:
+        from amon.cascade import handcheck_config
+
+        monkeypatch.setattr(handcheck_config, "handcheck_config_problems", lambda cfg, gate, memo: [])
+        hc = hf.setup(fx)                # step 07's counts store and amendments, before anything is watched
+        hf.approve(hc)
     gate = _break(fx, case)
     touched = []
     monkeypatch.setattr(inputs_module, "GateInputs", lambda *a, **k: touched.append("GateInputs") or pytest.fail("a store was opened"))
@@ -116,14 +129,16 @@ def test_stages_06_and_07_refuse_before_any_held_out_read(fx, tmp_path, monkeypa
                 real = getattr(module, attr)
                 monkeypatch.setattr(module, attr, lambda *a, _real=real, **k: touched.append(("read", str(a[0]))) or _real(*a, **k))
     module = script(name)
-    with pytest.raises(ThresholdsError):
-        if name.startswith("06"):
+    if name.startswith("06"):
+        with pytest.raises(ThresholdsError):
             stage06(fx, module, "run", gate={**fx.gate, **gate})
-        else:
-            module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=tmp_path / "no-store",
-                         **configs(fx, handcheck=SMALL_HANDCHECK, **gate))
+    else:
+        from amon.cascade.handcheck_stage import StageError
+
+        with pytest.raises(StageError, match="^check thresholds_counts_pool failed$"):
+            hf.run(module, hc, "draw", gate={**fx.gate, **gate})
+        assert not hc.paths.round_dir(1).exists() and not hc.paths.marker.exists()
     assert touched == []
-    assert not (tmp_path / "handcheck").exists()
     if name.startswith("06"):
         assert not fx.cpaths.store_dir.exists() and not fx.cpaths.marker.exists() and not fx.cpaths.scratch.exists()
 
@@ -192,16 +207,21 @@ def test_stage06_writes_no_text(fx, tmp_path):
                 assert not {"messages", "text", "prompt"} & set(pd.read_parquet(path).columns), path.name
 
 
-def test_stage07_runs_on_the_new_stores(fx, tmp_path):
-    module = script("07_handcheck_sample.py")
-    inputs, digest = module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx),
-                                  **configs(fx, handcheck=SMALL_HANDCHECK))
-    assert re.fullmatch(r"[0-9a-f]{64}", digest)
-    assert {read["purpose"] for read in inputs.reads} == {"step07_handcheck"}
-    assert {read["split"] for read in inputs.reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
-    key = pd.read_csv(tmp_path / "handcheck" / "key.csv")
+def test_stage07_runs_on_the_new_stores(fx, tmp_path, monkeypatch):
+    from amon.cascade import handcheck_config
+
+    monkeypatch.setattr(handcheck_config, "handcheck_config_problems", lambda cfg, gate, memo: [])
+    hc = hf.setup(fx)
+    hf.patch_text(monkeypatch)
+    hf.approve(hc)
+    stop = hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    assert re.fullmatch(r"[0-9a-f]{64}", stop["key_sha256"])
+    reads = json.loads((hc.paths.round_dir(1) / "sealed" / "manifest.json").read_text())["reads"]
+    assert {read["purpose"] for read in reads} == {"step07_handcheck"}
+    assert {read["split"] for read in reads} == {"heldout_A1", "heldout_A2", "heldout_B", "heldout_C"}
+    key = pd.read_csv(hc.paths.round_dir(1) / "sealed" / "key.csv", dtype=str)
     heldout = set().union(*((fx.processed / "splits" / f"{s}.ids").read_text().split() for s in ("heldout_A1", "heldout_A2", "heldout_B", "heldout_C")))
-    assert len(key) and set(key["item_id"]) <= heldout
+    assert len(key) == hc.cfg["sheet_rows"] and set(key["item_id"]) <= heldout
 
 
 def test_script10_reads_the_new_stores(fx, tmp_path, monkeypatch):

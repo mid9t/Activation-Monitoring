@@ -60,7 +60,7 @@ def test_allocation_largest_remainder_with_three_each():
     assert allocate({"A": 10, "B": 10, "C": 10}, 11, 3) == {"A": 4, "B": 4, "C": 3}
     assert allocate({"A": 0, "B": 40, "C": 60}, 15, 3) == {"A": 0, "B": 7, "C": 8}       # no items, no floor; R = 9 gives 3.6 and 5.4
     assert allocate({"A": 1, "B": 2, "C": 900}, 20, 3) == {"A": 1, "B": 2, "C": 17}      # fewer than 3: all it has
-    with pytest.raises(ValueError):
+    with pytest.raises(DrawError, match="^check allocation failed$"):
         allocate({"A": 5, "B": 5, "C": 5}, 8, 3)
 
 
