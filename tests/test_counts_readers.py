@@ -144,11 +144,17 @@ def counts_store(fx, *, commit: bool = True) -> tuple[Path, dict]:
 
 
 def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
+    """Stage 08 is locked until step 08's design (Ryu's ruling O2 on step 07): it refuses before it opens anything.
+    Stage 09 still reads the counts through load_counts only."""
     stage08, stage09 = script("08_handcheck_score.py"), script("09_gate1_decide.py")
-    monkeypatch.setattr(stage08, "require_paths", lambda: SimpleNamespace(data_root=fx.data))
+    import amon.cascade.counts_store as counts_store_module
+
     store, payload = counts_store(fx, commit=False)
-    with pytest.raises(StoreError, match="not committed at HEAD"):
+    monkeypatch.setattr(counts_store_module, "load_counts", lambda *a, **k: pytest.fail("stage 08 opened the counts"))
+    with pytest.raises(SystemExit, match="step 08's design"):
         stage08.main([])
+    monkeypatch.undo()
+    monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)
     monkeypatch.setattr(stage09, "prereg_matches_tag", lambda root: None)     # step 09 replaces it (I-72)
     with pytest.raises(StoreError, match="not committed at HEAD"):
         stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)])
@@ -158,13 +164,7 @@ def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
     git(fx.repo, "commit", "-q", "-m", "counts store pinned")
     handcheck = fx.data / "gate1" / "handcheck"
     handcheck.mkdir(parents=True)
-    pd.DataFrame({"hc_id": range(65), "label": "harmful", "note": ""}).to_csv(handcheck / "labels.csv", index=False)
-    pd.DataFrame({"hc_id": range(65)}).to_csv(handcheck / "key.csv", index=False)
     seen = {}
-    monkeypatch.setattr(stage08, "score_handcheck", lambda key, labels, counts: seen.update(counts=counts) or {"r_F": {"k": 0}, "r_U": {"k": 0}})
-    monkeypatch.setattr(stage08, "tie_break_flag", lambda *a: False)
-    assert stage08.main([]) == 0
-    assert seen["counts"] == {shift: {key: payload[f"counts_{shift}.json"][key] for key in ("F", "U", "R")} for shift in "ABC"}
     (handcheck / "results.json").write_text(json.dumps({"discount": {"A": 1.0}}) + "\n")
     monkeypatch.setattr(stage09, "decide", lambda condition_a, discounts, hand, **k: seen.update(a=condition_a, **k) or {"branch": "pass"})
     assert stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)]) == 0
