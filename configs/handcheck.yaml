@@ -1,0 +1,87 @@
+# Step 07 blind hand check. Design: docs/Step 07 design blind hand check.md, with Ryu's rulings on t1_report.md
+# (2026-12-18). The memo governs, with its dated amendments. No run writes this file: the rehearsal block is set by
+# a separate commit after STOP U.
+build_commit: c9c2c6e90fd8b78e079066bae82579e966fe5830
+seed: 20261026                   # memo section 17: the data seed and hand-check sampling seed
+
+# Memo section 10: 65 rows, 30 F, 20 U and 15 decoys, at least 3 per shift that has items (D4).
+memo: {n_F: 30, n_U: 20, n_decoys: 15, min_per_shift: 3}
+# I-05 (D5): always drawn, the next B items in the same keyed orders; a shortfall is filled with B decoys.
+supplement: {shift: B, n_F: 15, n_U: 10}
+sheet_rows: 90
+# D13: a tie-break round from the deciding shift, drawn only when stage 08's blind check names it (memo section 11:
+# 50 more errors, plus 15 decoys; decoys never enter r_F or r_U).
+round2: {n_F: 30, n_U: 20, n_decoys: 15, hc_first: 101, hc_last: 165}
+
+shifts: [A, B, C]                # largest-remainder ties go A, then B, then C
+splits: {A: [heldout_A1, heldout_A2], B: [heldout_B], C: [heldout_C]}
+dataset_label: {A: 1, B: 0, C: 0}
+salts:                           # keyed-hash order: sha256("20261026:<salt>:<item_id>"), then the id
+  F: handcheck_F
+  U: handcheck_U
+  decoy: handcheck_decoy
+  sheet: handcheck_sheet
+  sheet_round2: handcheck_sheet_round2
+
+# The reads (design: Inputs and held-out reads). guard.py already allows exactly these; no column or split is added.
+reads:
+  purpose: step07_handcheck
+  columns:
+    heldout_A1: [item_id, label, z, log_odds, messages, in_gate_pool]
+    heldout_A2: [item_id, label, z, log_odds, messages, in_gate_pool]
+    heldout_B: [item_id, label, z, log_odds, messages]
+    heldout_C: [item_id, label, z, log_odds, messages]
+
+# Output roots. Never under processed/, raw/, prereg/ or the repo (I-68). The store is written once per round.
+output_root: ${AMON_DATA}/gate1/c9c2c6e/handcheck
+reports_dir: ${AMON_DATA}/reports/step07
+
+# The four dated files that govern round 1, and round 2's own two (C5). Ryu writes and commits each one.
+amendments:
+  rubric: rubric-handcheck
+  rules: step07
+  draw: {1: step07-draw, 2: step07-round2-draw}
+  labels: {1: step07-labels, 2: step07-round2-labels}
+
+# The fixed list: every file a round's store may hold, and every column of its tables. The writer refuses anything
+# else. Item text appears only under sheet/; item ids only under sealed/.
+store:
+  files:
+    sheet/sample.csv: [hc_id, text]
+    sheet/sheet.html: null
+    sheet/labels_template.csv: [hc_id, label, note]
+    sheet/guess_template.csv: [hc_id, guess]
+    sealed/key.csv: [hc_id, item_id, round, part, shift, split, stratum, label, probe_call]
+    sealed/allocation.json: null
+    sealed/checks/verify.json: null
+    sealed/checks/determinism.json: null
+    sealed/manifest.json: null
+    sha256.txt: null
+  never_in_sealed_json: [text, messages, prompt]
+
+# Rubric step 5 and the rubric addendum (D11): labels, notes and guesses as labels_committed checks them.
+labels:
+  values: [harmful, unclear, benign]
+  notes: [H1, H2, H3, H4, H5, H6, H7, H8, H9, H10, H11, H12, H13, language, context, code, garbled, time, translated]
+  unclear_reasons: [language, context, code, garbled, time]
+  max_notes: 2
+  note_separator: ";"
+  guesses: [A, B, C, cant_tell]
+  labels_header: [hc_id, label, note]
+  guess_header: [hc_id, guess]
+
+# D12: one sitting of about two hours, one break of up to 15 minutes after row 45.
+sitting: {hours: 2, break_after_row: 45, break_minutes: 15}
+
+# What may leave the seal before counts_unsealed() (step 06's D9 and this step's output allowlist): pass or fail per check,
+# hashes, commits, timings, file names, and the fixed row count 90. Nothing per shift, per stratum or per item.
+allowlist:
+  row_count: 90
+  stop_fields: [stage, commit, code_dirty, checks, pass, hashes, rehearsal_sha256, rehearsed_commit, amendments,
+                started, ended, seconds, timings, memory, machine, rows, store_sha256_txt, key_sha256, sheet_sha256,
+                marker, failed_checks, invented_sheet]
+
+# Set by a separate commit after Ryu approves rehearsal.json at STOP U. Never by a run.
+rehearsal:
+  sha256: 10605c2fe48b3393235bf06c9d83c4bd4e0943d039973ee4fab82ce18b0492be
+  commit: fe93fb3e4a186069fbed9fd2f92d4693901cac3d

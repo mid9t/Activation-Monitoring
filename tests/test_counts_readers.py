@@ -15,10 +15,10 @@ import pytest
 import amon.guard
 from amon.cascade.counts_store import StoreError, write_hash_list
 from cache_fixture import git
+import handcheck_fixture as hf
 from gate_fixture import A2_MULTITURN_CELL, build_gate, fit_store, gate_inputs, pinned_counts_store
 
 ROOT = Path(__file__).resolve().parents[1]
-SMALL_HANDCHECK = {"n_F": 2, "n_U": 1, "n_decoys": 2, "min_per_shift": 0}
 
 
 def script(name: str):
@@ -47,14 +47,21 @@ def fx(built, monkeypatch):
     yield built
     git(built.repo, "reset", "-q", "--hard", head)
     git(built.repo, "clean", "-qfd", "--", "prereg", "configs")
-    for folder in (built.data / "gate1" / "c9c2c6e" / "counts-pinned", built.data / "gate1" / "c9c2c6e" / "counts", built.data / "gate1" / "handcheck"):
+    for folder in (built.data / "gate1" / "c9c2c6e" / "counts-pinned", built.data / "gate1" / "c9c2c6e" / "counts",
+                   built.data / "gate1" / "c9c2c6e" / "counts-hc", built.data / "gate1" / "c9c2c6e" / "handcheck",
+                   built.data / "gate1" / "handcheck", built.data / "reports" / "step07"):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def run07(fx, dest, store, **gate):
-    configs = {"cfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": {**fx.gate, "handcheck": SMALL_HANDCHECK, **gate}, "paths": fx.paths,
-               "language": fx.language}
-    return script("07_handcheck_sample.py").stage(fx.repo, dest, 20261026, counts_store=store, **configs)
+def hc_setup(fx, monkeypatch, **kwargs):
+    """Step 07's fixture on this module's gate fixture (tests/handcheck_fixture.py). The fixture's sizes are not the
+    memo's; test_handcheck_config_matches_memo covers that comparison."""
+    from amon.cascade import handcheck_config
+
+    monkeypatch.setattr(handcheck_config, "handcheck_config_problems", lambda cfg, gate, memo: [])
+    hc = hf.setup(fx, **kwargs)
+    hf.patch_text(monkeypatch)
+    return hc
 
 
 def multiturn_ids(fx) -> set:
@@ -62,40 +69,50 @@ def multiturn_ids(fx) -> set:
     return set(items.loc[(items["role"] == "heldout_A2") & (items["cell"] == A2_MULTITURN_CELL), "item_id"])
 
 
-def test_stage07_draws_no_multiturn_row(fx, tmp_path):
-    module = script("07_handcheck_sample.py")
+def test_stage07_draws_no_multiturn_row(fx, monkeypatch):
+    from amon.cascade.handcheck_stage import read_rows
+
+    hc = hc_setup(fx, monkeypatch)
     inputs = gate_inputs(fx)
-    a = module.frames(inputs, "A", module.SHIFTS["A"], fx.pool_pins)
+    rows, _ = read_rows(inputs, hc.cfg, fx.pool_pins)
+    a = rows[rows["shift"] == "A"]
     assert len(a) == fx.pool_pins["a"] and not set(a["item_id"]) & multiturn_ids(fx)
-    assert "in_gate_pool" not in a.columns
+    assert "in_gate_pool" not in rows.columns
     pool_reads = {read["split"] for read in inputs.reads if "in_gate_pool" in read["columns"]}
     assert pool_reads == {"heldout_A1", "heldout_A2"} and {read["purpose"] for read in inputs.reads} == {"step07_handcheck"}
-    inputs, digest = run07(fx, tmp_path / "handcheck", pinned_counts_store(fx))
-    key = pd.read_csv(tmp_path / "handcheck" / "key.csv")
-    assert len(key) and not set(key["item_id"]) & multiturn_ids(fx)
+    hf.approve(hc)
+    hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    key = pd.read_csv(hc.paths.round_dir(1) / "sealed" / "key.csv", dtype=str)
+    assert len(key) == hc.cfg["sheet_rows"] and not set(key["item_id"]) & multiturn_ids(fx)
 
 
-def test_stage07_refuses_without_the_hash_amendment(fx, tmp_path):
-    store = pinned_counts_store(fx, commit=False)
-    with pytest.raises(StoreError, match="not committed at HEAD"):
-        run07(fx, tmp_path / "handcheck", store)
-    assert not (tmp_path / "handcheck").exists()
-    pinned_counts_store(fx)
-    (store / "condition_a.json").write_text(json.dumps({"pass": True, "verdict": {"pass": True}, "x": 1}) + "\n")
-    with pytest.raises(StoreError, match="does not match"):
-        run07(fx, tmp_path / "handcheck", store)
-    assert not (tmp_path / "handcheck").exists()
+def test_stage07_refuses_without_the_hash_amendment(fx, monkeypatch):
+    from amon.cascade.handcheck_stage import StageError
+
+    hc = hc_setup(fx, monkeypatch)
+    hf.approve(hc)
+    git(fx.repo, "rm", "-q", "prereg/amendments/2026-12-16-step06-counts.md")
+    git(fx.repo, "commit", "-q", "-m", "drop the hash amendment")
+    with pytest.raises(StageError, match="^check thresholds_counts_pool failed$"):
+        hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    assert not hc.paths.round_dir(1).exists() and not hc.paths.marker.exists()
+    git(fx.repo, "revert", "--no-edit", "HEAD")
+    (hc.paths.counts_store / "condition_a.json").write_text(json.dumps({"verdict": {"pass": True}, "x": 1}) + "\n")
+    with pytest.raises(StageError, match="^check thresholds_counts_pool failed$"):
+        hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    assert not hc.paths.round_dir(1).exists() and not hc.paths.marker.exists()
 
 
-def test_stage07_refuses_after_a_failed_a(fx, tmp_path, monkeypatch):
-    module = script("07_handcheck_sample.py")
+def test_stage07_refuses_after_a_failed_a(fx, monkeypatch):
+    from amon.cascade.handcheck_stage import StageError
     import amon.cascade.inputs as inputs_module
 
+    hc = hc_setup(fx, monkeypatch, passed=False)
+    hf.approve(hc)
     monkeypatch.setattr(inputs_module, "GateInputs", lambda *a, **k: pytest.fail("a store was opened after a failed (a)"))
-    with pytest.raises(module.HandcheckError, match=r"condition \(a\) failed"):
-        module.stage(fx.repo, tmp_path / "handcheck", 20261026, counts_store=pinned_counts_store(fx, passed=False),
-                     cfg=fx.tcfg, probe_cfg=fx.cfg, gate={**fx.gate, "handcheck": SMALL_HANDCHECK}, paths=fx.paths, language=fx.language)
-    assert not (tmp_path / "handcheck").exists()
+    with pytest.raises(StageError, match="^check thresholds_counts_pool failed$"):
+        hf.run(script("07_handcheck_sample.py"), hc, "draw")
+    assert not hc.paths.round_dir(1).exists() and not hc.paths.marker.exists()
 
 
 def counts_store(fx, *, commit: bool = True) -> tuple[Path, dict]:
@@ -127,11 +144,17 @@ def counts_store(fx, *, commit: bool = True) -> tuple[Path, dict]:
 
 
 def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
+    """Stage 08 is locked until step 08's design (Ryu's ruling O2 on step 07): it refuses before it opens anything.
+    Stage 09 still reads the counts through load_counts only."""
     stage08, stage09 = script("08_handcheck_score.py"), script("09_gate1_decide.py")
-    monkeypatch.setattr(stage08, "require_paths", lambda: SimpleNamespace(data_root=fx.data))
+    import amon.cascade.counts_store as counts_store_module
+
     store, payload = counts_store(fx, commit=False)
-    with pytest.raises(StoreError, match="not committed at HEAD"):
+    monkeypatch.setattr(counts_store_module, "load_counts", lambda *a, **k: pytest.fail("stage 08 opened the counts"))
+    with pytest.raises(SystemExit, match="step 08's design"):
         stage08.main([])
+    monkeypatch.undo()
+    monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)
     monkeypatch.setattr(stage09, "prereg_matches_tag", lambda root: None)     # step 09 replaces it (I-72)
     with pytest.raises(StoreError, match="not committed at HEAD"):
         stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)])
@@ -141,13 +164,7 @@ def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
     git(fx.repo, "commit", "-q", "-m", "counts store pinned")
     handcheck = fx.data / "gate1" / "handcheck"
     handcheck.mkdir(parents=True)
-    pd.DataFrame({"hc_id": range(65), "label": "harmful", "note": ""}).to_csv(handcheck / "labels.csv", index=False)
-    pd.DataFrame({"hc_id": range(65)}).to_csv(handcheck / "key.csv", index=False)
     seen = {}
-    monkeypatch.setattr(stage08, "score_handcheck", lambda key, labels, counts: seen.update(counts=counts) or {"r_F": {"k": 0}, "r_U": {"k": 0}})
-    monkeypatch.setattr(stage08, "tie_break_flag", lambda *a: False)
-    assert stage08.main([]) == 0
-    assert seen["counts"] == {shift: {key: payload[f"counts_{shift}.json"][key] for key in ("F", "U", "R")} for shift in "ABC"}
     (handcheck / "results.json").write_text(json.dumps({"discount": {"A": 1.0}}) + "\n")
     monkeypatch.setattr(stage09, "decide", lambda condition_a, discounts, hand, **k: seen.update(a=condition_a, **k) or {"branch": "pass"})
     assert stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)]) == 0
@@ -170,4 +187,4 @@ def test_no_flat_gate1_path_left():
     assert hits == []
     makefile = (ROOT / "Makefile").read_text()
     assert "gate1:" not in makefile and re.search(r"^counts:\n\t.*06_gate1_counts\.py run$", makefile, re.M)
-    assert re.search(r"^handcheck:\n\t.*07_handcheck_sample\.py$", makefile, re.M)
+    assert re.search(r"^handcheck:\n\t.*07_handcheck_sample\.py draw$", makefile, re.M)

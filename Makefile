@@ -26,7 +26,7 @@ counts:
 	$(PY) scripts/06_gate1_counts.py run
 
 handcheck:
-	$(PY) scripts/07_handcheck_sample.py
+	$(PY) scripts/07_handcheck_sample.py draw
 
 signals:
 	$(PY) scripts/10_fit_signals.py

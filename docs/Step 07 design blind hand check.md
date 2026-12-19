@@ -88,7 +88,7 @@ Step 06 is merged into main. The counts store is sealed and pinned by `cbc5383`.
 | Key hash | printed | pinned by a draw amendment before the first label (D3) |
 | Terminal output | the key hash and an instruction | an allowlist: hashes, the row count, pass or fail |
 | Labels | “Write labels.csv” | a labels amendment, checked by `labels_committed()` (D1) |
-| The counts’ seal | `06b`’s `labels_committed()` always refuses | `seal_open()` (D2) |
+| The counts’ seal | `06b`’s `labels_committed()` always refuses | `counts_unsealed()` (D2) |
 | Checks | none | preflight, rehearsal and verify |
 
 **Not read for this design.** `src/amon/handcheck.py`, `scripts/08_handcheck_score.py`, `scripts/06b_counts_report.py`, `src/amon/cascade/counts_store.py` and the files in `prereg/amendments/` were not available. T1 reads them first and stops if any of them conflicts with this design.
@@ -265,9 +265,9 @@ It holds no count, no rate and no summary of the labels.
 | Function | True when | Unlocks |
 | --- | --- | --- |
 | `labels_committed(round)` | the round’s labels amendment is at HEAD with exactly one pin block; the committed files hash to it; the labels cover the round’s hc\_ids once each; every label is harmful, unclear or benign; every unclear has a reason note; every note is a listed value, at most two; the draw amendment is an earlier commit, and its hashes match the store | stage 08’s code may open `key.csv` and score, printing only an allowlist |
-| `seal_open()` | `labels_committed` holds for every round drawn, and stage 08’s sealed record says no tie-break round is owed | `06b_counts_report.py`, the counts report, and every sealed file of steps 06 and 07 |
+| `counts_unsealed()` | `labels_committed` holds for every round drawn, and stage 08’s sealed record says no tie-break round is owed | `06b_counts_report.py`, the counts report, and every sealed file of steps 06 and 07 |
 
-- Until step 08 writes that record, `seal_open()` is False, so the counts stay sealed by default.
+- Until step 08 writes that record, `counts_unsealed()` is False, so the counts stay sealed by default.
 - Stage 08’s blind check belongs to step 08’s design. Its allowlist should hold only whether a round is owed and whether kill criterion 2 fires. A round’s own sheet then shows which shift it is.
 - Kill criterion 2 depends only on the labels and the key, so it can be known before the seal opens.
 
@@ -329,7 +329,7 @@ $AMON_DATA/gate1/c9c2c6e/handcheck/
 │   │   ├── sheet.html             # static reading view
 │   │   ├── labels_template.csv
 │   │   └── guess_template.csv
-│   ├── sealed/                    # code only, until seal_open()
+│   ├── sealed/                    # code only, until counts_unsealed()
 │   │   ├── key.csv
 │   │   ├── allocation.json
 │   │   ├── checks/verify.json, determinism.json
@@ -401,9 +401,9 @@ Tests: one refusal test per check, `test_marker_is_written_before_the_first_held
 
 ### T7. The labels checks and the seal (D1, D2, D11)
 
-`labels_committed(round)` and `seal_open()`. `06b_counts_report.py` moves onto `seal_open()`.
+`labels_committed(round)` and `counts_unsealed()`. `06b_counts_report.py` moves onto `counts_unsealed()`.
 
-Tests: `test_labels_refuse_a_wrong_hash`, `test_labels_refuse_missing_extra_or_repeated_ids`, `test_labels_refuse_bad_spelling`, `test_unclear_needs_a_reason_note`, `test_notes_allow_two_listed_values_only`, `test_labels_must_follow_the_draw_amendment`, `test_seal_stays_closed_without_the_stage08_record`, `test_counts_report_refuses_until_seal_open`, `test_round2_needs_its_own_labels`.
+Tests: `test_labels_refuse_a_wrong_hash`, `test_labels_refuse_missing_extra_or_repeated_ids`, `test_labels_refuse_bad_spelling`, `test_unclear_needs_a_reason_note`, `test_notes_allow_two_listed_values_only`, `test_labels_must_follow_the_draw_amendment`, `test_seal_stays_closed_without_the_stage08_record`, `test_counts_report_refuses_until_counts_unsealed`, `test_round2_needs_its_own_labels`.
 
 ### T8. The rehearsal (Mac, after STOP T)
 
@@ -424,7 +424,7 @@ One run from a clean tree, its second process and verify, then STOP V.
 ### T10. Labels in and handoff (after the labels amendment)
 
 - `labels_committed(1)`, reported as pass or fail only.
-- `handoff_step08.md`: the store, the labels proof, `seal_open()`, the I-05 rule, the round-2 rule, and what step 08’s design must settle.
+- `handoff_step08.md`: the store, the labels proof, `counts_unsealed()`, the I-05 rule, the round-2 rule, and what step 08’s design must settle.
 - `tracker_updates.csv`, then STOP W.
 
 ### Existing tests
@@ -433,7 +433,7 @@ One run from a clean tree, its second process and verify, then STOP V.
 | --- | --- | --- |
 | `tests/test_handcheck.py` | kept in meaning; updated where `sample_handcheck` changes | T2 |
 | Step 06’s stage 07 tests (no multi-turn row, refuses without the hash amendment, refuses after a failed (a)) | kept; paths updated | T6 |
-| `test_counts_report_refuses_before_labels` | kept, now through `seal_open()` | T7 |
+| `test_counts_report_refuses_before_labels` | kept, now through `counts_unsealed()` | T7 |
 | Stage 08 tests | untouched; step 08’s design moves stage 08 onto `labels_committed()` | none |
 
 ## Verification checks
@@ -498,7 +498,7 @@ One issue is due at step 07, I-05, and it has a task and an acceptance check. Th
 | I-47 (step 01) | Medium | Recommended | No multi-turn row reaches the sheet | T2 | verify check 4 |
 | I-55 (step 10) | Medium | Required | Sheet text is never committed or uploaded | T5 | verify check 15 |
 | I-68 (step 01) | Medium | Required | Nothing durable under `processed/` | T1, T5 | `test_handcheck_paths_outside_processed_and_repo` passes |
-| I-77, proposed | Medium | Required | A §11 tie-break round would be labelled after the counts opened; `seal_open()` waits for stage 08’s blind check | D2, T7 | a row in `tracker_updates.csv` |
+| I-77, proposed | Medium | Required | A §11 tie-break round would be labelled after the counts opened; `counts_unsealed()` waits for stage 08’s blind check | D2, T7 | a row in `tracker_updates.csv` |
 | I-78, proposed | Medium | Report only | The sheet’s text reveals most rows’ shift, and so their dataset label and the spread of errors; accepted, and measured by the guess pass | D7 to D9 | a row in `tracker_updates.csv`; reported at step 08 |
 
 - **IDs:** step 06 proposed I-63 and I-76, which are not yet pasted, so I-77 and I-78 are the next free numbers. Confirm them against the live tracker.
@@ -519,7 +519,7 @@ Step 07 writes a sealed sheet and its key, and ends when Ryu’s labels are comm
 
 1. **D1 to D4 and D11 to D15** need Ryu’s approval before the amendments are drafted at STOP T.
 2. **Step 08’s design** has to settle, before round 1 is scored:
-   - the blind check’s allowlist, and the record that `seal_open()` reads;
+   - the blind check’s allowlist, and the record that `counts_unsealed()` reads;
    - how a round 2 enters each rate, B’s two included;
    - the reports on the decoys’ disagreement, the guess pass and the translated rows.
 3. **Files not read:** `handcheck.py`, `08_handcheck_score.py`, `06b_counts_report.py`, `counts_store.py` and the amendments. T1 reads them, and this design may change at STOP T.

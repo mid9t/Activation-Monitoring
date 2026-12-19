@@ -313,7 +313,7 @@ def test_counts_report_refuses_before_labels(tmp_path):
     spec.loader.exec_module(module)
     with pytest.raises(SystemExit, match="sealed"):
         module.main([])
-    assert module.labels_committed() is False
+    assert module.counts_unsealed() is False
     out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "06b_counts_report.py")], capture_output=True, text=True,
                          env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
     assert out.returncode != 0 and "sealed" in out.stderr
