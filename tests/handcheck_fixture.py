@@ -16,7 +16,7 @@ import pandas as pd
 from cache_fixture import git
 
 SMALL = {"memo": {"n_F": 3, "n_U": 3, "n_decoys": 3, "min_per_shift": 1}, "supplement": {"shift": "B", "n_F": 1, "n_U": 1},
-         "sheet_rows": 11}
+         "sheet_rows": 11, "round2": {"n_F": 1, "n_U": 1, "n_decoys": 1, "hc_first": 101, "hc_last": 103}}
 SPLITS = {"A": ["heldout_A1", "heldout_A2"], "B": ["heldout_B"], "C": ["heldout_C"]}
 
 

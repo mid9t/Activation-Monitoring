@@ -183,6 +183,10 @@ class HandcheckPaths:
     def marker(self) -> Path:
         return self.reports_dir / "draw_started.json"
 
+    def marker_for(self, n: int = 1) -> Path:
+        """Round 1's marker is draw_started.json; a tie-break round has its own."""
+        return self.marker if int(n) == 1 else self.reports_dir / f"draw_started_round{int(n)}.json"
+
     @property
     def rehearsal_dir(self) -> Path:
         return self.reports_dir / "rehearsal_synthetic"

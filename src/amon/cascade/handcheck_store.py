@@ -23,7 +23,8 @@ from amon.cascade.counts_store import json_bytes, keys_anywhere, remove_finder_f
 from amon.provenance import sha256_file
 
 PREFLIGHT_CHECKS = ("tree_and_outputs", "prereg_and_amendments", "rubric_and_rules", "thresholds_counts_pool",
-                    "approved_rehearsal")
+                    "approved_rehearsal", "round1_labels")
+ROUND2_CHECKS = ("tiebreak_record",)
 VERIFY_CHECKS = ("inputs", "amendments", "rehearsal", "pool", "strata", "allocation", "order", "size", "sheet", "key",
                  "text", "determinism", "guard", "seal", "outputs_and_manifest")
 DRAW_CHECKS = ("decoy_fill", "no_item_twice", "size")
@@ -34,14 +35,14 @@ REHEARSAL_CHECKS = (
     "second_process_same_bytes", "store_verify", "seal_allowlist", "no_heldout_split_opened", "invented_sheet",
     "labels_checks", "seal_closed",
 )
-CHECK_NAMES = frozenset({*PREFLIGHT_CHECKS, *VERIFY_CHECKS, *DRAW_CHECKS, *REHEARSAL_CHECKS})
+CHECK_NAMES = frozenset({*PREFLIGHT_CHECKS, *ROUND2_CHECKS, *VERIFY_CHECKS, *DRAW_CHECKS, *REHEARSAL_CHECKS})
 LAP_NAMES = frozenset({"read", "strata", "draw", "write", "second_process", "verify", "synthetic_build", "rehearsal",
                        "total"})
 STOP_FIELDS = frozenset({"stage", "commit", "code_dirty", "checks", "pass", "hashes", "rehearsal_sha256",
                          "rehearsed_commit", "amendments", "started", "ended", "seconds", "timings", "memory", "machine",
                          "rows", "store_sha256_txt", "key_sha256", "sheet_sha256", "marker", "failed_checks",
                          "invented_sheet"})
-STAGES = frozenset({"stop_t", "rehearse", "draw", "labels"})
+STAGES = frozenset({"stop_t", "rehearse", "draw", "draw_round2", "labels"})
 AMENDMENT_KINDS = frozenset({"pool_a", "step06_rules", "step06_counts", "step05_thresholds", "rubric", "rules", "draw",
                              "labels"})
 ROW_COUNT = 90
@@ -250,7 +251,7 @@ LINE_FORMS = (
     re.compile(rf"rows: {ROW_COUNT}"),
     re.compile(r"lap [a-z_]+: \d+(\.\d+)? s"),
     re.compile(r"wrote [\w./-]+\.(json|csv|txt|md|html|log)"),
-    re.compile(r"(preflight|rehearse|draw|verify|labels_committed|counts_unsealed): (pass|FAIL|start|done|false|true)"),
+    re.compile(r"(preflight|rehearse|draw|draw_round2|verify|labels_committed|counts_unsealed): (pass|FAIL|start|done|false|true)"),
     re.compile(r"STOP [TUVW]: see [\w./-]+\.md"),
 )
 

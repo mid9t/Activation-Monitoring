@@ -146,6 +146,13 @@ def stage08_says_no_round_owed(paths) -> bool:
     return False
 
 
+def stage08_tiebreak_shift(paths) -> str | None:
+    """The shift stage 08's sealed blind record names for a tie-break round (memo section 11; rules section 5), or
+    None. Step 08's design names the record and its check; until it replaces this function there is no record, so
+    the answer is always None and stage 07 never draws round 2."""
+    return None
+
+
 def counts_unsealed(*, repo: Path | None = None, cfg: dict | None = None, paths=None) -> bool:
     """True only when labels_committed holds for every drawn round and stage 08's record says no round is owed. Any
     error (no data root, no config) answers no."""

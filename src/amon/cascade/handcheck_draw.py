@@ -1,7 +1,8 @@
 """Step 07 strata and the draw (design: The draw; D4, D5, D14; rules amendment, C3 wording).
 
-One function, draw_round1, takes the marked frame of every held-out row (A as gate_pool gives it, B and C whole)
-and returns the 90 rows in sheet order with their hc_ids, and the allocation. Nothing here prints or logs: a refusal
+draw_round1 takes the marked frame of every held-out row (A as gate_pool gives it, B and C whole)
+and returns the 90 rows in sheet order with their hc_ids, and the allocation. draw_round2 draws a tie-break round
+(D13; rules amendment section 5) from the one shift stage 08's blind check names. Nothing here prints or logs: a refusal
 names a check, never a value.
 
 Strata at the 5% band. On A (label harmful): F is z <= t0 with Llama Guard harmful, U is z <= t0 with Llama Guard
@@ -19,7 +20,7 @@ import pandas as pd
 from amon.data.textutil import order_key
 
 STRATA = ("F", "U", "decoy")
-PARTS = ("memo", "b_supplement")
+PARTS = ("memo", "b_supplement", "round2")
 
 
 class DrawError(RuntimeError):
@@ -192,4 +193,54 @@ def draw_round1(marked: pd.DataFrame, cfg: dict) -> tuple[pd.DataFrame, dict]:
     sheet["round"] = 1
     allocation = {"memo": alloc, "fill": {"F": gaps["F"], "U": gaps["U"]}, "decoys_after_fill": n_decoys,
                   "supplement": {"shift": b, **supplement}, "stratum_sizes": counts}
+    return sheet.reset_index(drop=True), allocation
+
+
+# --- a tie-break round (D13; rules amendment section 5) --------------------------------------------------------------
+
+
+def after_drawn(ordered: pd.DataFrame, on_sheet: set) -> pd.DataFrame:
+    """The rows of one keyed order after every row already on a sheet: everything past the last drawn position."""
+    drawn = np.flatnonzero(ordered["item_id"].astype(str).isin(on_sheet).to_numpy())
+    start = int(drawn.max()) + 1 if len(drawn) else 0
+    return ordered.iloc[start:]
+
+
+def draw_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) -> tuple[pd.DataFrame, dict]:
+    """Round 2 from `shift` only: round2's n_F F and n_U U, the next rows in the strata's keyed orders after every row
+    already on a sheet, any shortfall added to the decoys' n, then that many decoys the same way. One shuffle with
+    the round 2 salt; hc_ids hc_first to hc_last. Refuses (a check name only) when the shift is not listed, when the
+    decoys cannot fill, or when the size is not fixed."""
+    seed, salts, r2 = int(cfg["seed"]), cfg["salts"], cfg["round2"]
+    if shift not in tuple(cfg["shifts"]):
+        raise DrawError("tiebreak_record")
+    if marked["item_id"].duplicated().any():
+        raise DrawError("no_item_twice")
+    on_sheet = {str(i) for i in on_sheet}
+    rest = {st: after_drawn(keyed(marked.loc[(marked["stratum"] == st) & (marked["shift"] == shift)], salts[st], seed),
+                            on_sheet)
+            for st in STRATA}
+    taken, pieces = {}, []
+    for st in ("F", "U"):
+        rows = rest[st].iloc[: int(r2[f"n_{st}"])]
+        taken[st] = len(rows)
+        pieces.append(rows)
+    fill = {st: int(r2[f"n_{st}"]) - taken[st] for st in ("F", "U")}
+    n_decoys = int(r2["n_decoys"]) + fill["F"] + fill["U"]
+    rows = rest["decoy"].iloc[:n_decoys]
+    if len(rows) != n_decoys:
+        raise DrawError("decoy_fill")
+    taken["decoy"] = len(rows)
+    pieces.append(rows)
+    drawn = pd.concat(pieces, ignore_index=True).assign(part="round2")
+    if drawn["item_id"].duplicated().any() or drawn["item_id"].astype(str).isin(on_sheet).any():
+        raise DrawError("no_item_twice")
+    first, last = int(r2["hc_first"]), int(r2["hc_last"])
+    if len(drawn) != last - first + 1:
+        raise DrawError("size")
+    sheet = keyed(drawn, salts["sheet_round2"], seed)
+    sheet.insert(0, "hc_id", [f"{i:04d}" for i in range(first, last + 1)])
+    sheet["round"] = 2
+    allocation = {"round": 2, "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
+                  "stratum_sizes": {st: int((marked["stratum"].eq(st) & marked["shift"].eq(shift)).sum()) for st in STRATA}}
     return sheet.reset_index(drop=True), allocation

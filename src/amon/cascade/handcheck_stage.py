@@ -84,13 +84,17 @@ def mark_rows(rows: pd.DataFrame, thresholds: dict) -> tuple[pd.DataFrame, dict]
     return marked, dict(zip(rows["item_id"].astype(str), rows["messages"]))
 
 
-def draw_into(folder: Path, rows: pd.DataFrame, thresholds: dict, cfg: dict):
+def draw_into(folder: Path, rows: pd.DataFrame, thresholds: dict, cfg: dict, round_n: int = 1, shift: str | None = None,
+              on_sheet=()):
     """Strata, the draw and the sheet files in `folder`. Returns (marked, messages, sheet, allocation, writer)."""
-    from amon.cascade.handcheck_draw import draw_round1
+    from amon.cascade.handcheck_draw import draw_round1, draw_round2
     from amon.cascade.handcheck_store import write_round
 
     marked, messages = mark_rows(rows, thresholds)
-    sheet, allocation = draw_round1(marked, cfg)
+    if int(round_n) == 1:
+        sheet, allocation = draw_round1(marked, cfg)
+    else:
+        sheet, allocation = draw_round2(marked, cfg, shift, set(on_sheet))
     writer = write_round(folder, sheet, allocation, cfg)
     return marked, messages, sheet, allocation, writer
 
@@ -116,7 +120,8 @@ def twin_main(spec_path: str, out: str) -> None:
             raise StageError("inputs")
         rows, _ = read_rows(inputs, cfg, spec["pins"])
         reads = list(inputs.reads)
-    draw_into(Path(out) / "files", rows, spec["thresholds"], cfg)
+    draw_into(Path(out) / "files", rows, spec["thresholds"], cfg, int(spec.get("round_n", 1)), spec.get("shift"),
+              spec.get("on_sheet", []))
     (Path(out) / "facts.json").write_text(json.dumps({"pid": os.getpid(), "reads": reads, "peak_mb": _peak_mb()}))
 
 
@@ -216,8 +221,39 @@ def run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate:
                    inputs=inputs)
 
 
+def run_draw_round2(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None,
+                    sink=None, inputs=None, tiebreak=None) -> dict:
+    """A tie-break round (D13; rules section 5), once. It refuses before anything else unless stage 08's sealed blind
+    record names a shift. `tiebreak(paths)` reads that record; by default handcheck_labels.stage08_tiebreak_shift,
+    which finds none until step 08's design writes it, so today this always refuses. Only the rehearsal and tests
+    pass a planted reader."""
+    from amon.cascade.handcheck_labels import stage08_tiebreak_shift
+
+    reader = tiebreak or stage08_tiebreak_shift
+    return guarded("draw_round2", _run_round2, paths=paths, repo=repo, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
+                   state=state, sink=sink or Sink(paths.reports_dir / "draw_round2.log",
+                                                  row_count=int(cfg["allowlist"]["row_count"])),
+                   inputs=inputs, reader=reader)
+
+
+def _run_round2(*, paths, reader, **kwargs) -> dict:
+    shift = reader(paths)
+    if not shift or shift not in tuple(kwargs["cfg"]["shifts"]):
+        raise StageError("tiebreak_record")
+    return _run_draw(paths=paths, round_n=2, shift=shift, **kwargs)
+
+
+def round1_ids(paths) -> list[str]:
+    """Every item id on round 1's sheet, read from its sealed key in code only."""
+    from amon.cascade.handcheck_verify import read_csv
+
+    rows = read_csv(paths.round_dir(1) / "sealed" / "key.csv")
+    at = rows[0].index("item_id")
+    return [row[at] for row in rows[1:]]
+
+
 def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None, sink,
-              inputs=None) -> dict:
+              inputs=None, round_n: int = 1, shift: str | None = None) -> dict:
     from amon.cascade import handcheck_verify as verify
     from amon.cascade.config import threshold_paths
     from amon.cascade.counts_pool import pool_amendment
@@ -238,25 +274,29 @@ def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
         since[0] = now
         sink(f"lap {name}: {laps[name]} s")
 
-    report, got = run_preflight(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, stage="draw", state=state, log=sink)
+    stage = "draw" if round_n == 1 else "draw_round2"
+    report, got = run_preflight(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, stage=stage, state=state, log=sink)
+    on_sheet = round1_ids(paths) if round_n != 1 else []
+    marker = paths.marker_for(round_n)
     thresholds, counts, pins = got["thresholds"], got["counts"], got["pool"]["pins"]
     if inputs is None:
         inputs, _, _, _ = open_gate(repo, cfg=tcfg, probe_cfg=probe_cfg, gate=gate, paths=threshold_paths(tcfg, paths.data_root))
     # The marker, just before the first held-out read.
     paths.reports_dir.mkdir(parents=True, exist_ok=True)
-    paths.marker.write_bytes(json_bytes({"commit": state["commit"], "started": started.isoformat(), "pid": os.getpid(),
-                                         "note": "written before the first held-out read; a redraw needs a dated amendment"}))
-    sink(f"wrote {paths.marker.name}")
+    marker.write_bytes(json_bytes({"commit": state["commit"], "started": started.isoformat(), "pid": os.getpid(),
+                                   "note": "written before the first held-out read; a redraw needs a dated amendment"}))
+    sink(f"wrote {marker.name}")
     rows, pool_problems = read_rows(inputs, cfg, pins)
     lap("read")
-    scratch = paths.scratch(1)
-    root = scratch / "round1"
-    marked, messages, sheet, allocation, writer = draw_into(root, rows, thresholds, cfg)
+    scratch = paths.scratch(round_n)
+    root = scratch / f"round{round_n}"
+    marked, messages, sheet, allocation, writer = draw_into(root, rows, thresholds, cfg, round_n, shift, on_sheet)
     lap("draw")
     facts = run_twin({"kind": "gate" if not hasattr(inputs, "frames_path") else "frames",
                       "frames": getattr(inputs, "frames_path", None), "repo": str(repo), "tcfg": tcfg,
                       "probe_cfg": probe_cfg, "gate": gate, "cfg": cfg, "data_root": str(paths.data_root), "pins": pins,
-                      "thresholds": thresholds}, scratch / "twin")
+                      "thresholds": thresholds, "round_n": round_n, "shift": shift, "on_sheet": on_sheet},
+                     scratch / "twin")
     equal = same_files(root, scratch / "twin" / "out" / "files")
     writer.json("sealed/checks/determinism.json", {"pids": [os.getpid(), facts["pid"]], "same_bytes": equal,
                                                    "files": list(COMPARED)})
@@ -276,19 +316,20 @@ def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
         end_pins["counts"] = False
     end_pins["pool_a"] = (pool_amendment(repo) or {}).get("commit") == got["pool"]["commit"]
     n = int(cfg["allowlist"]["row_count"])
-    draft = {"stage": "draw", "commit": state["commit"], "code_dirty": bool(state["dirty"]), "rows": n,
-             "marker": paths.marker.name, "rehearsal_sha256": rehearsal["sha256"], "rehearsed_commit": rehearsal["commit"],
+    draft = {"stage": stage, "commit": state["commit"], "code_dirty": bool(state["dirty"]),
+             **({"rows": n} if round_n == 1 else {}), "marker": marker.name, "rehearsal_sha256": rehearsal["sha256"], "rehearsed_commit": rehearsal["commit"],
              "amendments": {k: v for k, v in got["amendments"].items()}, "started": started.isoformat()}
     configs = {name: (configs_start.get(name), digest) for name, digest in config_hashes(repo).items()}
     # Every output outside the store (reports, log, marker, sealed failures) is searched for ids and text; the second
     # process's copy is sealed scratch and goes once verify passes.
-    every = [paths.marker, *(p for p in paths.reports_dir.rglob("*") if p.is_file()),
+    every = [marker, *(p for p in paths.reports_dir.rglob("*") if p.is_file()),
              *(p for p in paths.failures.rglob("*") if p.is_file())]
     summary = verify.run_verify(root=root, marked=marked, messages=messages, cfg=cfg, counts=counts,
                                 run={"preflight": report, "state": state, "amendments": got["amendments"],
                                      "amendment_files": got["amendment_files"], "pool_problems": pool_problems},
                                 repo=repo, paths=paths, reads=reads, code_files=step07_code(repo), logs=list(sink.lines),
-                                stop_draft=draft, configs=configs, every_file=every, twin_equal=equal, end_pins=end_pins)
+                                stop_draft=draft, configs=configs, every_file=every, twin_equal=equal, end_pins=end_pins,
+                                round_n=round_n, shift=shift, on_sheet=on_sheet)
     del marked, messages, rows
     writer.json("sealed/checks/verify.json", summary)
     lap("verify")
@@ -305,18 +346,21 @@ def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
         import shutil
 
         shutil.rmtree(scratch / "twin")
-        publish(root, paths.round_dir(1))
+        publish(root, paths.round_dir(round_n))
         scratch.rmdir()
         stop.update(store_sha256_txt=digest, key_sha256=key_sha, sheet_sha256=sheet_sha,
                     hashes={"sha256.txt": digest, "key.csv": key_sha, "sample.csv": sheet_sha})
-        (paths.reports_dir / "amendment_draw_draft.md").write_text(draw_draft(1, digest, key_sha, sheet_sha, state["commit"], rehearsal))
-        sink("wrote amendment_draw_draft.md")
+        draft_name = "amendment_draw_draft.md" if round_n == 1 else f"amendment_round{round_n}_draw_draft.md"
+        (paths.reports_dir / draft_name).write_text(draw_draft(round_n, digest, key_sha, sheet_sha, state["commit"], rehearsal))
+        sink(f"wrote {draft_name}")
     stop.update(ended=datetime.now(timezone.utc).isoformat(), seconds=round(time.perf_counter() - clock, 1))
-    (paths.reports_dir / "stop_v.json").write_bytes(json_bytes(sealed_payload(stop, n)))
-    sink("wrote stop_v.json")
+    stop_name = "stop_v.json" if round_n == 1 else f"stop_round{round_n}.json"
+    (paths.reports_dir / stop_name).write_bytes(json_bytes(sealed_payload(stop, n)))
+    sink(f"wrote {stop_name}")
     if not summary["pass"]:
-        raise StageError("verify", "stop_v.json")
-    sink(f"rows: {n}")
+        raise StageError("verify", stop_name)
+    if round_n == 1:
+        sink(f"rows: {n}")
     for name, digest in stop["hashes"].items():
         sink(f"{name} SHA-256: {digest}")
     return stop

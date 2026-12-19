@@ -93,6 +93,33 @@ def independent_draw(marked: pd.DataFrame, cfg: dict) -> tuple[dict, dict]:
     return chosen, allocation
 
 
+def independent_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) -> tuple[dict, dict]:
+    """Round 2 from the written rules alone: per stratum, the ranked ids of the named shift, cut after the last one
+    already on a sheet; F and U take their n, the decoys take theirs plus both gaps."""
+    seed, salts, r2 = int(cfg["seed"]), cfg["salts"], cfg["round2"]
+    seen = {str(i) for i in on_sheet}
+    rest, sizes = {}, {}
+    for st in ("F", "U", "decoy"):
+        ids = marked.loc[(marked["shift"] == shift) & (marked["stratum"] == st), "item_id"].astype(str).tolist()
+        ranked = _ranked(ids, seed, salts[st])
+        sizes[st] = len(ranked)
+        last = max((i for i, item in enumerate(ranked) if item in seen), default=-1)
+        rest[st] = ranked[last + 1:]
+    chosen, taken = {}, {}
+    for st in ("F", "U"):
+        rows = rest[st][: int(r2[f"n_{st}"])]
+        taken[st] = len(rows)
+        chosen.update({item: ("round2", st, shift) for item in rows})
+    fill = {st: int(r2[f"n_{st}"]) - taken[st] for st in ("F", "U")}
+    n_decoys = int(r2["n_decoys"]) + fill["F"] + fill["U"]
+    rows = rest["decoy"][:n_decoys]
+    taken["decoy"] = len(rows)
+    chosen.update({item: ("round2", "decoy", shift) for item in rows})
+    allocation = {"round": 2, "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
+                  "stratum_sizes": sizes}
+    return chosen, allocation
+
+
 # --- reading the written files ---------------------------------------------------------------------------------------
 
 
@@ -110,9 +137,10 @@ def _frame(path: Path) -> pd.DataFrame:
 
 def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, counts, run: dict, repo: Path, paths,
                reads: list, code_files: list[Path], logs: list[str], stop_draft: dict, configs: dict, every_file: list[Path],
-               twin_equal: bool, end_pins: dict) -> dict:
+               twin_equal: bool, end_pins: dict, round_n: int = 1, shift: str | None = None, on_sheet=()) -> dict:
     """The fifteen checks. `run` holds the preflight report, the state, the amendment commits and the rehearsal
-    block; `end_pins` holds the thresholds, counts and pool pins read again at the end."""
+    block; `end_pins` holds the thresholds, counts and pool pins read again at the end. For round 2, `shift` is the
+    shift stage 08 named and `on_sheet` every item id already on a sheet; checks 6 to 9 then follow rules section 5."""
     from amon.cascade.handcheck_config import path_problems, rules_problems
     from amon.cascade.handcheck_draw import strata_problems
     from amon.cascade.handcheck_preflight import code_changes_since, is_ancestor
@@ -156,7 +184,10 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     checks.append(_check(5, "strata", [x for x in found if x.startswith("strata")]))
 
     # 6. Allocation: the second implementation reproduces every number.
-    chosen, alloc2 = independent_draw(marked, cfg)
+    if round_n == 1:
+        chosen, alloc2 = independent_draw(marked, cfg)
+    else:
+        chosen, alloc2 = independent_round2(marked, cfg, shift, on_sheet)
     p = [] if json.loads(json.dumps(alloc2)) == allocation else ["allocation.json differs from the second implementation"]
     checks.append(_check(6, "allocation", p))
 
@@ -167,17 +198,28 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
         p.append("an item appears twice in key.csv")
     if got != chosen:
         p.append("key.csv's rows are not the first in keyed-hash order")
+    if round_n != 1 and set(got) & {str(i) for i in on_sheet}:
+        p.append("a round 2 row was already on a sheet")
     checks.append(_check(7, "order", p))
 
     # 8. Size
-    n, memo_n = int(cfg["sheet_rows"]), sum(int(cfg["memo"][k]) for k in ("n_F", "n_U", "n_decoys"))
     p = []
+    if round_n == 1:
+        n, memo_n = int(cfg["sheet_rows"]), sum(int(cfg["memo"][k]) for k in ("n_F", "n_U", "n_decoys"))
+        first = 1
+        if (key["part"] == "memo").sum() != memo_n or (key["part"] == "b_supplement").sum() != n - memo_n:
+            p.append("the parts do not have their fixed sizes")
+        if set(key.loc[key["part"] == "b_supplement", "shift"]) - {cfg["supplement"]["shift"]}:
+            p.append("a supplement row is not from B")
+    else:
+        first, last = int(cfg["round2"]["hc_first"]), int(cfg["round2"]["hc_last"])
+        n = last - first + 1
+        if set(key["part"]) != {"round2"} or set(key["shift"]) != {shift}:
+            p.append("a round 2 row is not from the named shift")
     if len(key) != n or len(sample) != n:
         p.append("the sheet does not have the fixed number of rows")
-    if (key["part"] == "memo").sum() != memo_n or (key["part"] == "b_supplement").sum() != n - memo_n:
-        p.append("the parts do not have their fixed sizes")
-    if set(key.loc[key["part"] == "b_supplement", "shift"]) - {cfg["supplement"]["shift"]}:
-        p.append("a supplement row is not from B")
+    if set(key["round"].astype(str)) != {str(round_n)}:
+        p.append("a row carries another round")
     checks.append(_check(8, "size", p))
 
     # 9. Sheet
@@ -185,10 +227,11 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     p = [x for x in p if x.startswith("sheet/")]
     if list(sample.columns) != ["hc_id", "text"]:
         p.append("sample.csv holds other columns")
-    want_ids = [f"{i:04d}" for i in range(1, n + 1)]
+    want_ids = [f"{i:04d}" for i in range(first, first + n)]
     if sample["hc_id"].tolist() != want_ids:
-        p.append("hc_ids are not 0001 to the last row in order")
-    if key["item_id"].tolist() != _ranked(key["item_id"].tolist(), int(cfg["seed"]), cfg["salts"]["sheet"]):
+        p.append("hc_ids are not the round's fixed range in order")
+    salt = cfg["salts"]["sheet"] if round_n == 1 else cfg["salts"]["sheet_round2"]
+    if key["item_id"].tolist() != _ranked(key["item_id"].tolist(), int(cfg["seed"]), salt):
         p.append("hc_ids do not follow one shuffle")
     page = (root / "sheet" / "sheet.html").read_bytes()
     shown = [html.unescape(t) for t in re.findall(r'<pre class="text">(.*?)</pre>', page.decode("utf-8"), flags=re.S)]
@@ -242,9 +285,10 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     checks.append(_check(13, "guard", sorted(set(p))))
 
     # 14. Seal: terminal and log lines, and the stop file, hold allowed fields only; no id or text in them.
-    p = [] if all(allowed_line(line, n) for line in logs) else ["a log line is outside the allowlist"]
+    row_count = int(cfg["allowlist"]["row_count"])
+    p = [] if all(allowed_line(line, row_count) for line in logs) else ["a log line is outside the allowlist"]
     try:
-        sealed_payload(stop_draft, n)
+        sealed_payload(stop_draft, row_count)
     except Exception:
         p.append("stop_v.json holds a field outside the allowlist")
     outside = [f for f in every_file if root not in Path(f).parents]

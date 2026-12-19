@@ -247,3 +247,91 @@ def test_rehearse_opens_no_heldout_split(fx, monkeypatch):
             gate_inputs(fx).frames(["heldout_B"], ["label"], "step07_handcheck")
     assert opened == ["heldout_B"]
 
+
+
+# --- a tie-break round (D13; rules amendment section 5) --------------------------------------------------------------
+
+
+def draw_round2(hc, tiebreak, **changes):
+    """run_draw_round2 on the fixture, with a planted stage 08 record (script 07 cannot pass one)."""
+    from amon.cascade.handcheck_store import Sink
+
+    fx = hc.fx
+    configs = {"cfg": hc.cfg, "tcfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": fx.gate, "paths": hc.paths, **changes}
+    configs.setdefault("state", hf.state(fx))
+    configs.setdefault("sink", Sink(None, echo=None, row_count=int(hc.cfg["allowlist"]["row_count"])))
+    return handcheck_stage.run_draw_round2(repo=fx.repo, tiebreak=tiebreak, **configs)
+
+
+def round1_drawn(hc, *, labels: bool = True) -> None:
+    """Round 1 drawn, its draw amendment committed from the draft, and (if `labels`) Ryu's working copies and the
+    labels amendment committed after it."""
+    draw(hc)
+    hf.commit(hc.fx, "2026-12-19-step07-draw.md", (hc.paths.reports_dir / "amendment_draw_draft.md").read_text())
+    if not labels:
+        return
+    template = (hc.paths.round_dir(1) / "sheet" / "labels_template.csv").read_text().splitlines()[1:]
+    ids = [line.split(",")[0] for line in template]
+    table = "hc_id,label,note\n" + "".join(f"{i},benign,\n" for i in ids)
+    guess = "hc_id,guess\n" + "".join(f"{i},cant_tell\n" for i in ids)
+    folder = hc.paths.labels_dir(1)
+    folder.mkdir(parents=True)
+    (folder / "labels.csv").write_text(table)
+    (folder / "guess.csv").write_text(guess)
+    hf.commit(hc.fx, "2026-12-20-step07-labels.md", f"# Amendment: labels\n\n```csv\n{table}```\n\n```csv\n{guess}```\n")
+
+
+def test_draw_round2_refuses_without_the_stage08_record(fx, monkeypatch):
+    from amon.cascade import inputs as inputs_module
+
+    hc = hf.setup(fx)
+    hf.approve(hc)
+    round1_drawn(hc)
+    opened = []
+    monkeypatch.setattr(inputs_module.GateInputs, "frame", lambda self, *a, **k: opened.append(a) or pytest.fail("read"))
+    with pytest.raises(StageError, match="^check tiebreak_record failed$"):
+        hf.run(script(), hc, "draw-round2")                 # the script's default reader: no record exists
+    with pytest.raises(StageError, match="^check tiebreak_record failed$"):
+        draw_round2(hc, lambda paths: "D")                   # a record naming no listed shift
+    assert opened == [] and not (hc.paths.reports_dir / "preflight_draw_round2.json").exists()
+    assert not hc.paths.marker_for(2).exists() and not hc.paths.round_dir(2).exists() and not hc.paths.scratch(2).exists()
+
+
+def test_draw_round2_refuses_without_round1_labels(fx):
+    hc = hf.setup(fx)
+    hf.approve(hc)
+    round1_drawn(hc, labels=False)
+    with pytest.raises(StageError, match="^check round1_labels failed$"):
+        draw_round2(hc, lambda paths: "C")
+    assert not hc.paths.marker_for(2).exists() and not hc.paths.round_dir(2).exists()
+
+
+def test_draw_round2_with_a_planted_record_writes_round2_once(fx):
+    from amon.cascade.handcheck_labels import counts_unsealed
+    from amon.cascade.handcheck_verify import read_csv
+
+    hc = hf.setup(fx)
+    hf.approve(hc)
+    round1_drawn(hc)
+    stop = draw_round2(hc, lambda paths: "C")
+    assert stop["pass"] and stop["stage"] == "draw_round2" and "rows" not in stop
+    assert len(stop["checks"]) == 15 and all(c["pass"] for c in stop["checks"])
+    store = hc.paths.round_dir(2)
+    assert sorted(p.relative_to(store).as_posix() for p in store.rglob("*") if p.is_file()) == sorted(hc.cfg["store"]["files"])
+    assert hc.paths.marker_for(2).is_file() and not hc.paths.scratch(2).exists()
+    saved = json.loads((hc.paths.reports_dir / "stop_round2.json").read_text())
+    assert sealed_payload(saved, 11) == saved
+    draft = (hc.paths.reports_dir / "amendment_round2_draw_draft.md").read_text()
+    assert f"{saved['store_sha256_txt']}  handcheck/round2/sha256.txt" in draft
+    key2, key1 = read_csv(store / "sealed" / "key.csv"), read_csv(hc.paths.round_dir(1) / "sealed" / "key.csv")
+    cols = key2[0]
+    rows2 = [dict(zip(cols, r)) for r in key2[1:]]
+    assert {r["shift"] for r in rows2} == {"C"} and {r["round"] for r in rows2} == {"2"}
+    assert [r["hc_id"] for r in rows2] == ["0101", "0102", "0103"]
+    assert not {r["item_id"] for r in rows2} & {r[cols.index("item_id")] for r in key1[1:]}
+    # Round 2's labels are now owed, so the counts stay sealed; the round refuses a second draw.
+    assert counts_unsealed(repo=fx.repo, cfg=hc.cfg, paths=hc.paths) is False
+    before = (store / "sha256.txt").read_bytes()
+    with pytest.raises(StageError, match="^check approved_rehearsal failed$"):
+        draw_round2(hc, lambda paths: "C")
+    assert (store / "sha256.txt").read_bytes() == before
