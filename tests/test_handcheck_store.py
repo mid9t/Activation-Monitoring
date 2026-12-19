@@ -168,3 +168,11 @@ def test_manifest_has_every_pin():
     assert manifest_problems({k: v for k, v in manifest.items() if k != "reads"}) == ["manifest lacks reads"]
     other = {**manifest, "reads": [{"split": "heldout_B", "columns": [], "purpose": "step06_counts"}]}
     assert manifest_problems(other) == ["manifest: a read is not named step07_handcheck"]
+
+
+def test_every_listed_check_name_fits_the_line_forms():
+    from amon.cascade.handcheck_store import CHECK_NAMES, allowed_line
+
+    for name in CHECK_NAMES:
+        assert allowed_line(f"check {name}: pass") and allowed_line(f"check {name} failed; see rehearsal.json")
+    assert not allowed_line("check shift_under_three_F: 7") and not allowed_line("check b short failed")

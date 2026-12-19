@@ -33,7 +33,7 @@ REHEARSAL_CHECKS = (
     "fault_multiturn_in_pool", "fault_changed_byte_thresholds", "fault_changed_byte_counts",
     "fault_changed_byte_handcheck", "fault_missing_amendment", "fault_decoys_cannot_fill", "long_rows",
     "second_process_same_bytes", "store_verify", "seal_allowlist", "no_heldout_split_opened", "invented_sheet",
-    "labels_checks", "seal_closed",
+    "labels_checks", "seal_closed", "round2_refuses_without_record", "round2_planted_record",
 )
 CHECK_NAMES = frozenset({*PREFLIGHT_CHECKS, *ROUND2_CHECKS, *VERIFY_CHECKS, *DRAW_CHECKS, *REHEARSAL_CHECKS})
 LAP_NAMES = frozenset({"read", "strata", "draw", "write", "second_process", "verify", "synthetic_build", "rehearsal",
@@ -244,8 +244,8 @@ def sealed_payload(payload: dict, row_count: int = ROW_COUNT) -> dict:
 
 
 LINE_FORMS = (
-    re.compile(r"check (\d{1,2} )?[a-z0-9_]+: (pass|FAIL)"),
-    re.compile(r"check [a-z0-9_]+ failed(; see [\w./-]+)?"),
+    re.compile(r"check (\d{1,2} )?[A-Za-z0-9_]+: (pass|FAIL)"),
+    re.compile(r"check [A-Za-z0-9_]+ failed(; see [\w./-]+)?"),
     re.compile(r"[\w./-]+ SHA-256: [0-9a-f]{64}"),
     re.compile(r"(commit|rehearsed commit): [0-9a-f]{7,40}"),
     re.compile(rf"rows: {ROW_COUNT}"),

@@ -228,24 +228,71 @@ def test_preflight_at_stop_t_reports_every_check(fx):
     assert not hc.paths.marker.exists() and not hc.paths.round_dir(1).exists()
 
 
+def full_rules(fx):
+    """The fixture's stores and paths with the real config's draw numbers (90 rows), and both amendments drafted from
+    them: the rehearsal's fixed numbers are the rules amendment's."""
+    import os
+    from unittest import mock
+
+    from amon.cascade.handcheck_amend import rubric_draft, rules_draft
+    from amon.cascade.handcheck_config import load_handcheck_config
+
+    hc = hf.setup(fx, amendments=False)
+    with mock.patch.dict(os.environ, {"AMON_DATA": str(fx.data)}):
+        hc.cfg = load_handcheck_config(ROOT / "configs" / "handcheck.yaml")
+    hf.commit(fx, "2026-12-18-rubric-handcheck.md", rubric_draft(hc.cfg))
+    hf.commit(fx, "2026-12-18-step07.md", rules_draft(hc.cfg))
+    return hc
+
+
+SMALL_STUDY = {(sh, st): n for sh in "ABC" for st, n in (("F", 40), ("U", 30), ("decoy", 60), ("", 20))}
+
+
 def test_rehearse_opens_no_heldout_split(fx, monkeypatch):
     from amon.cascade import handcheck_rehearsal as rehearsal
+    from amon.cascade.handcheck_store import REHEARSAL_CHECKS
+    from amon.provenance import sha256_file
     from gate_fixture import gate_inputs
 
-    small = {(sh, st): n for sh in "ABC" for st, n in (("F", 40), ("U", 30), ("decoy", 60), ("", 20))}
-    monkeypatch.setattr(rehearsal, "default_sizes", lambda cfg: small)
+    monkeypatch.setattr(rehearsal, "default_sizes", lambda cfg: SMALL_STUDY)
     monkeypatch.setattr(handcheck_stage, "run_twin", REAL_RUN_TWIN)          # the real second process
-    hc = hf.setup(fx)
-    result = hf.run(script(), hc, "rehearse")
-    assert result["pass"] and {c["name"]: c["pass"] for c in result["checks"]} == {
-        "second_implementation": True, "second_process_same_bytes": True, "no_heldout_split_opened": True}
-    assert not hc.paths.marker.exists() and not hc.paths.round_dir(1).exists()
+    hc = full_rules(fx)
+    stop = hf.run(script(), hc, "rehearse")
+    names = {c["name"]: c["pass"] for c in stop["checks"]}
+    assert stop["pass"] and sorted(names) == sorted(REHEARSAL_CHECKS) and all(names.values())
+    report = hc.paths.reports_dir / "rehearsal.json"
+    assert stop["rehearsal_sha256"] == sha256_file(report) and stop["rehearsed_commit"] == hf.state(fx)["commit"]
+    saved = json.loads((hc.paths.reports_dir / "stop_u.json").read_text())
+    assert sealed_payload(saved) == saved and saved["hashes"]["invented_sheet.html"] == sha256_file(
+        hc.paths.reports_dir / "invented_sheet.html")
+    assert set(stop["timings"]) >= {"synthetic_build", "draw", "second_process", "verify", "total"}
+    assert not hc.paths.marker.exists() and not hc.paths.round_dir(1).exists() and not hc.paths.round_dir(2).exists()
     # The watch stops any held-out read made while it is open.
     opened = []
     with pytest.raises(rehearsal.HeldOutOpened):
         with rehearsal.no_heldout_reads(opened):
             gate_inputs(fx).frames(["heldout_B"], ["label"], "step07_handcheck")
     assert opened == ["heldout_B"]
+
+
+def test_rehearse_reports_a_failed_check_and_stops(fx, monkeypatch):
+    from amon.cascade import handcheck_rehearsal as rehearsal
+
+    monkeypatch.setattr(rehearsal, "default_sizes", lambda cfg: SMALL_STUDY)
+    monkeypatch.setitem(rehearsal.EXPECTED, "b_short_of_F", {"F": {"A": 1, "B": 1, "C": 1}})
+    hc = full_rules(fx)
+    with pytest.raises(StageError, match="^check planted_allocations failed; see rehearsal.json$"):
+        hf.run(script(), hc, "rehearse")
+    report = json.loads((hc.paths.reports_dir / "rehearsal.json").read_text())
+    assert report["pass"] is False and {c["name"]: c["pass"] for c in report["checks"]}["planted_allocations"] is False
+
+
+def test_rehearse_refuses_once_the_draw_has_started(fx):
+    hc = full_rules(fx)
+    hc.paths.reports_dir.mkdir(parents=True, exist_ok=True)
+    hc.paths.marker.write_text("{}\n")
+    with pytest.raises(StageError, match="^check approved_rehearsal failed; see draw_started.json$"):
+        hf.run(script(), hc, "rehearse")
 
 
 
