@@ -448,3 +448,36 @@ def test_round3_uses_its_own_salt():
     salts = {n: round_spec(cfg, n)["salt"] for n in (1, 2, 3, 4)}
     assert len(set(salts.values())) == 4
     assert salts[3] == "handcheck_sheet_round3" and salts[4] == "handcheck_sheet_round4"
+
+
+def _step07_only(hc):
+    """Step 07's rehearsal approved, step 08's left TBD: a tie-break draw must not accept step 07's block."""
+    hc.cfg = {**hc.cfg, "rehearsal_step08": {"sha256": "TBD", "commit": "TBD"}}
+
+
+def _stale_hash(hc):
+    (Path(hc.cfg["score"]["reports_dir"]) / "rehearsal.json").write_text('{"changed": true}\n')
+
+
+def _code_changed(hc):
+    path = hc.fx.repo / "src" / "amon" / "step08_after_rehearsal.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("CHANGED = True\n")
+    from cache_fixture import git
+
+    git(hc.fx.repo, "add", "-A")
+    git(hc.fx.repo, "commit", "-q", "-m", "a code change after the rehearsed commit")
+
+
+@pytest.mark.parametrize("plant", [_step07_only, _stale_hash, _code_changed])
+def test_draw_tiebreak_check_5_uses_rehearsal_step08(fx, plant):
+    """Preflight check 5 for a tie-break round compares rehearsal_step08 and reports/step08/rehearsal.json, and refuses
+    any change under src/, scripts/ or configs/ since that block's commit (step 08's D11)."""
+    hc = hf.setup(fx)
+    hf.approve(hc)
+    round1_drawn(hc)
+    hf.approve08(hc)
+    plant(hc)
+    with pytest.raises(StageError, match="^check approved_rehearsal failed$"):
+        draw_round2(hc, lambda paths: "C")
+    assert not hc.paths.marker_for(2).exists() and not hc.paths.round_dir(2).exists()

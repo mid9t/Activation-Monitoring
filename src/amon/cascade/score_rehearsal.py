@@ -34,6 +34,17 @@ from amon.cascade.score_stage import StageError08, guarded08, run_blind, run_pre
 from amon.provenance import git_state, sha256_file
 
 PASS, FLIP = (1000, 0, 1000), (240, 10, 500)
+# The rehearsal draws its rounds with stage 07's draw function and writer (accepted at STOP X); these tests cover
+# draw-tiebreak's own preflight checks 5 and 6. stop_y.md names them.
+TIEBREAK_COVERAGE = (
+    "Check 5 against `rehearsal_step08`: `tests/test_handcheck_stage.py::test_draw_tiebreak_check_5_uses_rehearsal_step08` "
+    "(step 07's block alone, a stale `reports/step08/rehearsal.json`, a code change since the block's commit: each "
+    "refuses before the marker), and `::test_draw_tiebreak_with_a_planted_record_writes_round2_once` (passes with the "
+    "block approved at HEAD, and refuses a second draw).",
+    "Check 6, every earlier round labelled: `tests/test_handcheck_stage.py::test_draw_tiebreak_refuses_without_round1_labels` "
+    "(round 1 unlabelled) and `::test_draw_tiebreak_round3_follows_both_earlier_sheets` (round 3 refuses while round "
+    "2's labels are owed, then draws once they are committed).",
+)
 ROBUST = {"A": (20000, 0, 0), "B": (20000, 0, 0), "C": (20000, 0, 0)}   # R = F: passes at both ends at any rate below 0.99
 
 
@@ -389,6 +400,8 @@ def stop_y_md(stop: dict) -> str:
     lines += [f"| {c['check']} | {c['name']} | {'pass' if c['pass'] else 'FAIL'} |" for c in stop["checks"]]
     lines += ["", "| Lap | Seconds |", "| --- | --- |"]
     lines += [f"| {name} | {seconds} |" for name, seconds in stop["timings"].items()]
+    lines += ["", "## draw-tiebreak preflight checks 5 and 6 in the test suite (Ryu's ruling at STOP X)", ""]
+    lines += [f"- {line}" for line in TIEBREAK_COVERAGE]
     lines += ["", "Every row, label and count in the rehearsal is invented. On approval, one commit sets "
                   "`rehearsal_step08` in `configs/handcheck.yaml` to the SHA-256 and commit above, and nothing else."]
     return "\n".join(lines) + "\n"

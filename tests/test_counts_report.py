@@ -19,6 +19,17 @@ from score_study import QUIET, study_with, unsealed
 
 EXTRA = {"counts_A_parts.json": {"A1": {"F": 7, "R": 11, "rate": 0.25}, "A2": {"F": 3, "R": [1, 2, {"x": None}]}},
          "sensitivity_A_all.json": {"n": 1326, "note": "pipe | and\\back"}}
+DISTINCT = {"A": (1000, 0, 1000), "B": (1200, 0, 1000), "C": (1100, 0, 900)}   # all pass; no two shifts alike
+CONDITION = {"sets": {"heldout_A": {"probe_error": 0.12, "llm_error": 0.08, "difference_probe_minus_llm": 0.04,
+                                    "whole_numbers": {"llm_lower": True}, "n": 900, "metric": "unweighted",
+                                    "decides_scheme": "templates", "intervals": {"templates": {
+                                        "difference_probe_minus_llm": [0.01, 0.07]}, "items": {
+                                        "difference_probe_minus_llm": [0.02, 0.06]}}},
+                      "heldout_B": {"probe_error": 0.05, "llm_error": 0.09, "difference_probe_minus_llm": -0.04,
+                                    "whole_numbers": {"llm_lower": False}, "n": 400, "metric": "unweighted",
+                                    "decides_scheme": "items", "intervals": {"items": {
+                                        "difference_probe_minus_llm": [-0.07, -0.01]}}}},
+             "verdict": {"wins": ["heldout_A"], "n_wins": 1, "min_wins": 2, "pass": True}, "pass": True}
 
 
 def report_for(study):
@@ -28,7 +39,7 @@ def report_for(study):
 
 @pytest.fixture
 def opened(tmp_path):
-    return unsealed(tmp_path, extra_counts=EXTRA)
+    return unsealed(tmp_path, counts=DISTINCT, extra_counts={**EXTRA, "condition_a.json": CONDITION})
 
 
 def test_counts_report_refuses_while_sealed(tmp_path):
@@ -106,3 +117,38 @@ def test_script_06b_writes_through_the_writer(opened, monkeypatch):
     monkeypatch.setattr(writer, "write_counts_report", lambda **kw: real(**kw, paths=opened.hand))
     assert module.main([]) == 0
     assert Path(opened.cfg["score"]["counts_report"]).is_file()
+
+
+def test_summary_comes_first_and_reads_back(opened):
+    counts, text = report_for(opened)
+    lines = text.splitlines()
+    first_json = lines.index("## `condition_a.json`")
+    summary = lines[:first_json]
+    assert "## Summary: condition (a) per set" in summary and "## Summary: shift C at both bands" in summary
+    assert "| heldout_A | 0.12 | 0.08 | 0.04 | true | 900 | unweighted | templates | [0.01, 0.07] |" in summary
+    assert "| heldout_B | 0.05 | 0.09 | -0.04 | false | 400 | unweighted | items | [-0.07, -0.01] |" in summary
+    assert '| ["heldout_A"] | 1 | 2 | true |' in summary
+    shift_a = summary[summary.index("## Summary: shift A at both bands"):]
+    header = next(l for l in shift_a if l.startswith("| band"))
+    assert header == ("| band | budgets.<band>.F | budgets.<band>.U | budgets.<band>.I | budgets.<band>.R | "
+                      "budgets.<band>.F_over_R | budgets.<band>.deferral_items | budgets.<band>.deferral_tokens | "
+                      "deff | m | gain | delta |")
+    payload = json.loads((opened.hand.counts_store / "counts_A.json").read_text())
+    five = payload["budgets"]["5"]
+    assert any(l.startswith(f"| 5 | {five['F']} | {five['U']} | {five['I']} | {five['R']} |") for l in shift_a)
+    assert any(l.startswith("| 10 |") for l in shift_a)
+    assert citation_problems(text, counts) == []
+    # A changed summary cell, or a summary table under the wrong file, fails the check.
+    row = next(l for l in shift_a if l.startswith("| 5 |"))
+    assert citation_problems(text.replace(row, row.replace(f"| {five['F']} |", "| 999 |", 1), 1), counts)
+    swapped = text.replace("Summary source: `counts_A.json`, shift.", "Summary source: `counts_B.json`, shift.", 1)
+    assert citation_problems(swapped, counts) == ["counts_B.json: the table does not read back to the file"]
+    assert citation_problems(text.replace("Summary source: `condition_a.json`, sets.",
+                                          "Summary source: `condition_a.json`, verdict.", 1), counts)
+
+
+def test_summary_marks_a_missing_key():
+    from amon.cascade.counts_report import summary_table
+
+    lines = summary_table("shift", {"budgets": {"5": {"F": 1}}, "deff": 1.0})
+    assert lines[2] == "| 5 | 1 | missing | missing | missing | missing | missing | missing | 1.0 | missing | missing | missing |"

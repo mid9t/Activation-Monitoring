@@ -13,7 +13,8 @@ from amon.cascade import score_report
 from amon.cascade import score_synthetic as syn
 from amon.cascade.counts_report import write_counts_report
 from amon.cascade.score_report import (citation_problems, run_report, t_direction, t_guess_rates, t_guess_table,
-                                       t_misattributed, t_translated, t_translated_rates, tables_problems)
+                                       t_misattributed, t_translated, t_translated_rates, t_unclear_reasons, t_unclears,
+                                       tables_problems)
 from amon.cascade.score_seal import Sink08
 from amon.cascade.score_stage import StageError08
 from score_study import GATE, QUIET, blind, study_with, unsealed
@@ -155,7 +156,9 @@ def test_misattributed_rows_follow_the_guessed_label():
     _, _, scopes = t_guess_rates(rows)
     _, direction = t_direction(rows, scopes)
     last = direction[-1]
-    assert last[0] == "misattributed_share_guessed_minus_half" and last[3] == "true" and float(last[4]) == 0.25
+    # Disagreement among misattributed rows (4 of 5) against recognized rows (row 7: 0 of 1), with Newcombe's interval.
+    assert last[:4] == ["misattributed_minus_recognized_rate", "round 1", "above 0", "true"]
+    assert float(last[4]) == pytest.approx(0.8) and float(last[5]) < 0.8 < float(last[6])
 
 
 def test_translated_rows_apart():
@@ -203,3 +206,16 @@ def test_results_json_schema(opened):
     assert score_report.results_problems(results, record) == []
     broken = {**results, "shifts": {**results["shifts"], "A": {**results["shifts"]["A"], "verdict_b": False}}}
     assert score_report.results_problems(broken, record) == ["shift A's verdict differs from the record's"]
+
+
+def test_unclears_by_reason_overlap_and_the_combined_kind_counts_once():
+    cfg = {"labels": {"unclear_reasons": ["language", "context", "code", "garbled", "time"]}}
+    rows = [row(1, "C", "F", "unclear", "C", note="code;context"), row(2, "C", "F", "unclear", "C", note="language"),
+            row(3, "C", "U", "unclear", "C", note="translated;language"), row(4, "C", "U", "harmful", "C")]
+    _, kinds = t_unclears(rows, cfg)
+    by_kind = {(r[2], r[3]): r[4] for r in kinds}
+    assert by_kind == {("F", "code;context"): 1, ("F", "language"): 1, ("U", "language"): 1, ("U", "disagree"): 1}
+    _, reasons = t_unclear_reasons(rows, cfg)
+    by_reason = {(r[2], r[3]): r[4] for r in reasons}
+    assert by_reason == {("F", "code"): 1, ("F", "context"): 1, ("F", "language"): 1, ("U", "language"): 1}
+    assert sum(by_reason.values()) == 4 > 3 == sum(v for (_, k), v in by_kind.items() if k != "disagree")

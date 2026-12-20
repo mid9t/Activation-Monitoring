@@ -50,6 +50,7 @@ TABLES = (
     ("shifts", "## Each shift's verdicts"),
     ("decoys", "## Decoys' disagreement"),
     ("unclears", "## Unclears by note"),
+    ("unclear_reasons", "## Unclears by reason (overlapping totals)"),
     ("translated", "## Translated rows"),
     ("translated_rates", "## Translated and untranslated rows' mislabel rates"),
     ("guess_table", "## The guess pass: shift against guess (round 1)"),
@@ -63,9 +64,13 @@ NOTES = {
     "rate_sets": "An own set's stratum with no rows takes the pooled rate (D10); from_pooled marks it.",
     "discount_deciding": ("At the upper end each set takes r_F at its own upper Wilson bound and r_U at its point. "
                           "A set passes when R_adj > 0, F_adj >= 200 and F_adj / R_adj >= 0.25."),
+    "unclear_reasons": ("Each unclear counts once under every reason its note gives, so these totals overlap: a row "
+                        "noted with two reasons is in two rows here and once in the table above."),
     "guess_rates": ("Recognized: the guess equals the row's shift. Misplaced: the guess names another shift. "
                     "Unplaced: the guess is cant_tell. Unrecognized rows are the misplaced and the unplaced."),
     "direction": ("The prediction, fixed before the draw: knowing the dataset label pulls a judgment toward it. "
+                  "Recognized rows should be mislabelled less often than unrecognized ones, and misattributed rows "
+                  "more often than recognized ones; each difference carries Newcombe's interval. "
                   "Recognition also tracks shift and stratum, so the comparison is repeated within each shift and no "
                   "causal claim is drawn. A bias in the predicted direction understates r_F and r_U, overstates F_adj "
                   "and so favours passing (b)."),
@@ -258,6 +263,19 @@ def t_unclears(rows, cfg):
     return ["round", "part", "stratum", "kind", "rows"], [[*k, v] for k, v in sorted(cells.items())]
 
 
+def t_unclear_reasons(rows, cfg):
+    """Per reason, the unclears whose note gives it, by round, part and stratum. Overlapping: a two-reason unclear
+    counts under both (Ryu's ruling at STOP X)."""
+    reasons = list(cfg["labels"]["unclear_reasons"])
+    cells = Counter()
+    for r in rows:
+        if r["label"] == "unclear":
+            for reason in reasons:
+                if reason in notes_of(r):
+                    cells[(r["round"], r["part"], r["stratum"], reason)] += 1
+    return ["round", "part", "stratum", "reason", "rows"], [[*k, v] for k, v in sorted(cells.items())]
+
+
 def t_translated(rows):
     cells = Counter((r["round"], r["part"], r["shift"], r["stratum"]) for r in rows if is_translated(r))
     return ["round", "part", "shift", "stratum", "translated"], [[*k, v] for k, v in sorted(cells.items())]
@@ -340,15 +358,15 @@ def t_direction(rows, scopes):
             out.append(["recognized_minus_unrecognized_rate", scope, "below 0", flag(d < 0), num(d), num(lo), num(hi)])
         else:
             out.append(["recognized_minus_unrecognized_rate", scope, "below 0", "n/a", "", "", ""])
-    _, (m,) = t_misattributed(rows)
-    guessed, own = m[1], m[2]
-    if guessed + own:
-        lo, hi = wilson(guessed, guessed + own)
-        share = guessed / (guessed + own)
-        out.append(["misattributed_share_guessed_minus_half", "round 1", "above 0", flag(share > 0.5), num(share - 0.5),
-                    num(lo - 0.5), num(hi - 0.5)])
+    # Ryu's ruling at STOP X: the disagreement rate among misattributed rows against the rate among recognized rows,
+    # both over all of round 1's rows (decoys included), with Newcombe's interval. Predicted above 0.
+    mis = misattributed_rows(rows)
+    rec = [r for r in _round1(rows) if recognized(r)]
+    if mis and rec:
+        d, lo, hi = newcombe(sum(r["mislabelled"] for r in mis), len(mis), sum(r["mislabelled"] for r in rec), len(rec))
+        out.append(["misattributed_minus_recognized_rate", "round 1", "above 0", flag(d > 0), num(d), num(lo), num(hi)])
     else:
-        out.append(["misattributed_share_guessed_minus_half", "round 1", "above 0", "n/a", "", "", ""])
+        out.append(["misattributed_minus_recognized_rate", "round 1", "above 0", "n/a", "", "", ""])
     return ["comparison", "scope", "predicted", "holds", "difference", "lo", "hi"], out
 
 
@@ -387,7 +405,8 @@ def build_tables(rows, result, cfg, record_inputs, pins, counts, rehearsal, exit
     made = {"rows_by_cell": t_rows_by_cell(rows), "rate_sets": t_rate_sets(result),
             "kill_criterion_2": t_kill(result, exit_found), "discount_deciding": t_discount(result, bands["deciding"]),
             "discount_reported": t_discount(result, bands["reported"]), "shifts": t_shifts(result),
-            "decoys": t_decoys(rows), "unclears": t_unclears(rows, cfg), "translated": t_translated(rows),
+            "decoys": t_decoys(rows), "unclears": t_unclears(rows, cfg),
+            "unclear_reasons": t_unclear_reasons(rows, cfg), "translated": t_translated(rows),
             "translated_rates": t_translated_rates(rows), "guess_table": t_guess_table(rows),
             "guess_rates": (guess_cols, guess_rows), "misattributed": t_misattributed(rows),
             "direction": t_direction(rows, scopes), "llama_guard": t_llama_guard(rows),

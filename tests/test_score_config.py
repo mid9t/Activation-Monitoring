@@ -128,3 +128,13 @@ def test_rules_draft_holds_no_count(cfg):
     assert not re.search(r"r\\?_F\s*=\s*\d|rate of \d|\d+ of the \d+ (rows|errors) (are|were) mislabelled|(?<!pass b )F_adj = \d", text)
     assert "Wilson interval [" not in text and "item_id," not in text
     assert "YYYY-MM-DD" in text and "prereg/" not in text.split("\n", 1)[0]
+    dated = rules08_draft(cfg, "2026-12-20")
+    assert dated.startswith("# Amendment 2026-12-20: step 08 rules") and dated.replace("2026-12-20", "YYYY-MM-DD", 1) == text
+    assert numbers(dated) <= ALLOWED and rules08_text_problems(dated) == [] and rules08_problems(cfg, dated) == []
+    with pytest.raises(Exception):
+        rules08_draft(cfg, "20 December")
+    # Ryu's STOP X rulings on the guess pass and the unclears are written into section 11.
+    section = text[text.index("## 11."):text.index("## 12.")]
+    for phrase in ("decoys included", "counted once, under the combined reason", "marked as overlapping",
+                   "Newcombe's hybrid score interval", "misattributed minus recognized"):
+        assert phrase in section

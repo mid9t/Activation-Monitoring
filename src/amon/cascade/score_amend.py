@@ -52,12 +52,15 @@ def rules08_text_problems(text: str | None) -> list[str]:
     return [f"the step 08 rules amendment does not state {phrase[:32]!r}" for phrase in RULES08_MUST if phrase not in text]
 
 
-def rules08_draft(cfg: dict) -> str:
-    """The step 08 rules amendment, as the design's "The amendments" section describes it."""
+def rules08_draft(cfg: dict, date: str = "YYYY-MM-DD") -> str:
+    """The step 08 rules amendment, as the design's "The amendments" section describes it, with Ryu's STOP X rulings
+    in section 11. `date` is the amendment's date (YYYY-MM-DD until Ryu names it)."""
+    if date != "YYYY-MM-DD" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ScoreAmendmentError("the amendment's date is not YYYY-MM-DD")
     s = cfg["score"]
     memo, supp = cfg["memo"], cfg["supplement"]
     pb = s["pass_b"]
-    return f"""# Amendment YYYY-MM-DD: step 08 rules (scoring the hand check)
+    return f"""# Amendment {date}: step 08 rules (scoring the hand check)
 
 Committed by Ryu Kakuta at STOP X, before any hand-check row is scored. Source: `docs/Step 08 design scoring the hand check.md`, decisions D1 to D17 as approved on 2026-12-19, with D9 in the form Ryu changed it. The memo governs, with its dated amendments. This file holds no count, rate, interval or verdict.
 
@@ -157,13 +160,16 @@ Each is reported only, and none changes r\\_F, r\\_U, kill criterion 2 or the di
 
 - **Llama Guard's call** on an F or U row is derived from its stratum and shift; decoys take `llm_pred` from the counts store's item tables. Every derived call is checked against `llm_pred`; a mismatch stops the report.
 - **Decoys' disagreement**, per round and shift and pooled over round 1, as k / n with a Wilson interval, split by Llama Guard's call.
-- **Unclears by note** (language, context, code, garbled, time), by round, part and stratum, beside the count of disagreements.
+- **Unclears by note** (language, context, code, garbled, time), by round, part and stratum, beside the count of disagreements. An unclear whose note gives two reasons is counted once, under the combined reason (for example `code;context`), so this table sums to the unclears. Per-reason totals follow, marked as overlapping: there a two-reason unclear counts under each of its reasons.
 - **Translated rows** apart: their count by round, part, shift and stratum, and the mislabel counts and rates of translated and untranslated rows, with `translated;language` unclears on their own line.
 - **The guess pass**, round 1 only: shift against guess; mislabel rates of recognized and unrecognized rows; misattributed rows, and how often their label followed the guessed shift's dataset label; the direction set against the prediction fixed before the draw. The comparison is repeated within each shift, and no causal claim is drawn.
+  - A row is recognized when its guess is its own shift. Misattributed rows are misplaced rows whose guessed shift carries the other dataset label. Both are drawn from all of round 1's rows, decoys included.
+  - Recognized against unrecognized: the difference of their mislabel rates, recognized minus unrecognized, with Newcombe's hybrid score interval built from the two Wilson intervals. The prediction is a negative difference.
+  - Misattributed against recognized: the difference of their mislabel rates, misattributed minus recognized, with the same Newcombe interval. The prediction is a positive difference.
 
 ## 12. After the seal (D15, D16)
 
-- `06b_counts_report.py` writes `reports/step06/counts_report.md` once: every file of the counts store at both bands, each number citing its file, with no (b) verdict and no item rows.
+- `06b_counts_report.py` writes `reports/step06/counts_report.md` once: a short summary first (condition (a) per set; per shift at both bands F, U, I, R, F / R, the deferral by items and tokens, DEFF, m, the detectable gain and delta), then every file of the counts store at both bands, each number citing its file, with no (b) verdict and no item rows.
 - `08_handcheck_score.py report` recomputes the latest pinned record from the same inputs, joins `llm_pred`, and writes `handcheck/score/final/` and `reports/step08/handcheck_report.md` once. `score/final/results.json` is what step 09 reads; it is not pinned, and step 09 hashes it into `decision.json`.
 
 ## 13. Limitations
