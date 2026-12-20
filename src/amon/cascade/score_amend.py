@@ -189,3 +189,40 @@ def blind_pin(text: str, k: int) -> str:
     if len(found) != 1:
         raise ScoreAmendmentError(f"the blind {k} pin states {len(found)} hashes, expected one")
     return found.pop()
+
+
+def blind_draft(k: int, sha256_txt: str, answer: dict, commit: str, inputs: dict) -> str:
+    """The pin for blind<k>: the record's hash list, the two answers, the run's commit, the rounds covered with each
+    labels amendment's commit, and the two statements. No count, rate, interval, verdict, shift or id."""
+    rounds = "\n".join(f"- round {n}: labels amendment `{inputs['rounds'][str(n)]['labels_path'].rsplit('/', 1)[-1]}`, "
+                       f"commit `{inputs['rounds'][str(n)]['labels_commit']}`" for n in inputs["rounds_covered"])
+    yes = {True: "yes", False: "no"}
+    return f"""# Amendment YYYY-MM-DD: step 08 blind check, run {int(k)}
+
+Committed by Ryu Kakuta at STOP Z{int(k)}, before any count is seen. It holds no count, rate or interval.
+
+## 1. The pin
+
+```text
+{sha256_txt}  handcheck/score/blind{int(k)}/sha256.txt
+```
+
+The record is `$AMON_DATA/gate1/c9c2c6e/handcheck/score/blind{int(k)}/`. `stage08_says_no_round_owed` and `stage08_tiebreak_shift` read it only when its `sha256.txt` hashes to this pin.
+
+## 2. The two answers
+
+- Kill criterion 2 fires: {yes[bool(answer['kill_criterion_2_fires'])]}
+- A tie-break round is owed: {yes[bool(answer['tiebreak_round_owed'])]}
+
+## 3. The run
+
+- Stage 08 ran `blind` once at commit `{commit}`, from a clean tree, after the step 08 rules amendment and the approved step 08 rehearsal.
+- Rounds covered:
+{rounds}
+- A second process wrote the same files, byte for byte, and all twelve verify checks passed.
+
+## 4. Statements
+
+- No sealed file was opened by hand.
+- The record was written once.
+"""

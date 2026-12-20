@@ -200,6 +200,85 @@ def committed_labels(n: int, *, repo: Path | None = None, cfg: dict | None = Non
             "commit": found["commit"], "path": found["path"]}
 
 
+# --- step 08's pinned blind records (step 08 design: The two readers; D2, D3) ---------------------------------------
+
+BLIND_RE = re.compile(r"^blind(\d+)$")
+DOUBT = object()
+
+
+def score_root(paths) -> Path:
+    """handcheck/score/, beside the rounds (configs/handcheck.yaml score.output_root)."""
+    return Path(paths.root) / "score"
+
+
+def pinned_record(k: int, *, repo: Path, cfg: dict, paths):
+    """blind<k>, only when exactly one <date>-step08-blind<k>.md is at HEAD, the record's sha256.txt hashes to its pin
+    and every file matches the list. Returns {"k", "score", "inputs", "answer", "pin_commit", "pin_path"}, None when no
+    pin is committed, or DOUBT when a pin is committed and anything does not hold."""
+    import json
+
+    from amon.cascade.handcheck_store import hash_list_problems
+    from amon.cascade.score_amend import ScoreAmendmentError, blind_pin, committed08
+
+    try:
+        found = committed08(repo, cfg, "blind", k)
+    except RuntimeError:
+        return DOUBT
+    if found is None:
+        return None
+    record = score_root(paths) / f"blind{int(k)}"
+    try:
+        pin = blind_pin(found["text"], k)
+    except ScoreAmendmentError:
+        return DOUBT
+    if not record.is_dir() or hash_list_problems(record, pin):
+        return DOUBT
+    try:
+        loaded = {name: json.loads((record / rel).read_text())
+                  for name, rel in (("score", "sealed/score.json"), ("inputs", "sealed/inputs.json"), ("answer", "answer.json"))}
+    except (OSError, ValueError):
+        return DOUBT
+    return {"k": int(k), **loaded, "pin_commit": found["commit"], "pin_path": found["path"]}
+
+
+def latest_pinned(*, repo: Path, cfg: dict, paths):
+    """The pinned record with the highest k, or None. A committed pin that does not hold answers DOUBT. Unpinned
+    records are ignored."""
+    from amon.cascade.score_config import max_round
+
+    for k in range(max_round(cfg), 0, -1):
+        found = pinned_record(k, repo=repo, cfg=cfg, paths=paths)
+        if found is not None:
+            return found
+    return None
+
+
+def record_problems(record: dict, *, repo: Path, cfg: dict, paths) -> list[str]:
+    """The record covers every drawn round, and each round's labels-amendment commit and key hash equal the committed
+    ones now. Names checks only."""
+    from amon.cascade.handcheck_amend import committed
+
+    covered = [int(n) for n in record["inputs"]["rounds_covered"]]
+    problems = [] if covered == drawn_rounds(paths) else ["the record does not cover every drawn round"]
+    for n in covered:
+        entry = record["inputs"]["rounds"][str(n)]
+        if not labels_committed(n, repo=repo, cfg=cfg, paths=paths):
+            problems.append(f"round {n}: labels_committed is false")
+            continue
+        if (committed(repo, cfg, "labels", n) or {}).get("commit") != entry["labels_commit"]:
+            problems.append(f"round {n}: the labels amendment changed since the record")
+        if sha256_file(paths.round_dir(n) / "sealed" / "key.csv") != entry["key_sha256"]:
+            problems.append(f"round {n}: the key differs from the record's")
+    return problems
+
+
+def _valid_latest(repo, cfg, paths):
+    record = latest_pinned(repo=repo, cfg=cfg, paths=paths)
+    if record is None or record is DOUBT or record_problems(record, repo=repo, cfg=cfg, paths=paths):
+        return None
+    return record
+
+
 def drawn_rounds(paths) -> list[int]:
     """Every round with a store or a draw in progress under the hand-check root."""
     root = Path(paths.root)

@@ -13,6 +13,7 @@ import pytest
 from amon.cascade.handcheck_amend import draw_draft
 from amon.cascade.handcheck_config import handcheck_paths, load_handcheck_config
 from amon.cascade.handcheck_draw import draw_round1
+from amon.cascade import handcheck_labels
 from amon.cascade.handcheck_labels import labels_committed, labels_problems, note_problems, counts_unsealed
 from amon.cascade.handcheck_store import write_hash_list, write_round
 from amon.provenance import sha256_file
@@ -208,11 +209,28 @@ def test_counts_report_refuses_until_counts_unsealed(monkeypatch):
     assert calls == [1] and "sealed" in str(caught.value)
 
 
-def test_stage08_refuses_before_it_opens_anything(monkeypatch):
-    module = script("08_handcheck_score.py")
+def test_stage08_refuses_before_it_opens_anything(monkeypatch, tmp_path):
+    """Script 08 needs a command, and its blind command refuses at preflight, before it opens the counts or a key,
+    when the step 08 amendments are not committed (here: a folder that is not even a git repository)."""
     import amon.cascade.counts_store as counts_store
+    from amon.cascade.handcheck_config import load_handcheck_config
+    from amon.cascade.score_config import score_paths
+    from amon.cascade.score_stage import StageError08
+    from amon.config import load_config
 
-    monkeypatch.setattr(counts_store, "load_counts", lambda *a, **k: pytest.fail("stage 08 opened the counts"))
-    with pytest.raises(SystemExit) as caught:
+    module = script("08_handcheck_score.py")
+    with pytest.raises(SystemExit):
         module.main([])
-    assert "docs/Step 08 design" in str(caught.value) or "step 08's design" in str(caught.value)
+    opened = []
+    monkeypatch.setattr(counts_store, "load_counts", lambda *a, **k: opened.append(1))
+    monkeypatch.setattr(handcheck_labels, "committed_key", lambda *a, **k: opened.append(2))
+    monkeypatch.setattr(handcheck_labels, "committed_labels", lambda *a, **k: opened.append(3))
+    with mock.patch.dict(os.environ, {"AMON_DATA": str(tmp_path / "data")}):
+        cfg = load_handcheck_config(Path(__file__).resolve().parents[1] / "configs" / "handcheck.yaml")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    paths = score_paths(cfg, tmp_path / "data", Path(__file__).resolve().parents[1])
+    with pytest.raises(StageError08, match="^check "):
+        module.stage(repo, "blind", cfg=cfg, gate=load_config("gate1.yaml"), paths=paths,
+                     state={"commit": "0" * 40, "dirty": False})
+    assert opened == [] and not paths.marker(1).exists() and not paths.blind_dir(1).exists()
