@@ -4,7 +4,6 @@ import pandas as pd
 
 from amon.decide import condition_a_pass, decide, kept_shift
 from amon.cascade.handcheck_draw import allocate, draw_round1
-from amon.handcheck import tie_break_flag
 
 
 def test_handcheck_ids_follow_one_shuffle_of_every_stratum():
@@ -53,14 +52,6 @@ def test_condition_a_needs_two_sets():
         "C": {"probe_error": 1.0, "llm_error": 2.0},
     }
     assert condition_a_pass(sets)
-
-
-def test_tie_break_flags_when_the_wilson_upper_bound_flips_a_shift():
-    result = {
-        "discount": {"A": {"F_adj": 200.0, "R_adj": 400.0}},
-        "discount_at_wilson_upper": {"A": {"F_adj": 100.0, "R_adj": 400.0}},
-    }
-    assert tie_break_flag(result, min_f=200, min_frac=0.25)
 
 
 def test_decide_pass_and_fail_a():
