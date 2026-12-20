@@ -7,9 +7,9 @@ Commands:
 - draw: after STOP U. load_thresholds, then load_counts with (a) passed, then the pool A amendment, then the approved
   rehearsal; the marker; the reads under step07_handcheck; the draw; the second process; verify; the store at
   gate1/c9c2c6e/handcheck/round1/, written once.
-- draw-round2: a tie-break round (rules amendment section 5), from the shift stage 08's sealed blind record names, to
-  gate1/c9c2c6e/handcheck/round2/. It refuses before anything else while no such record exists, which is always
-  until step 08's design writes it. No argument can name a shift.
+- draw-tiebreak: a tie-break round (rules amendment section 5; step 08's D8), from the shift the latest pinned stage 08
+  blind record names, to gate1/c9c2c6e/handcheck/round<N>/, where N is that record's rounds covered plus one. It
+  refuses before anything else while no pinned record names a shift. No argument can name a shift or a round.
 
 Output holds only pass or fail per check, hashes, commits, timings, file names and the row count 90. A refusal prints
 the check's name, never a value, and exits 2.
@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-COMMANDS = ("preflight", "rehearse", "draw", "draw-round2")
+COMMANDS = ("preflight", "rehearse", "draw", "draw-tiebreak")
 
 
 def configs_for(repo: Path, data_root: Path) -> dict:
@@ -38,7 +38,7 @@ def stage(repo: Path, command: str, *, cfg: dict, tcfg: dict, probe_cfg: dict, g
           sink=None, inputs=None) -> dict:
     """Script 07's four commands, as main calls them. Tests call this with fixture configs."""
     from amon.cascade.handcheck_preflight import run_preflight
-    from amon.cascade.handcheck_stage import StageError, guarded, run_draw, run_draw_round2
+    from amon.cascade.handcheck_stage import StageError, guarded, run_draw, run_draw_tiebreak
     from amon.cascade.handcheck_store import Sink
 
     n = int(cfg["allowlist"]["row_count"])
@@ -56,9 +56,9 @@ def stage(repo: Path, command: str, *, cfg: dict, tcfg: dict, probe_cfg: dict, g
     if command == "draw":
         return run_draw(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate, state=state, sink=sink,
                         inputs=inputs)
-    if command == "draw-round2":
-        return run_draw_round2(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate, state=state,
-                               sink=sink, inputs=inputs)
+    if command == "draw-tiebreak":
+        return run_draw_tiebreak(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate, state=state,
+                                 sink=sink, inputs=inputs)
     raise StageError("tree_and_outputs")
 
 

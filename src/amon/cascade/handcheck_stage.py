@@ -87,14 +87,14 @@ def mark_rows(rows: pd.DataFrame, thresholds: dict) -> tuple[pd.DataFrame, dict]
 def draw_into(folder: Path, rows: pd.DataFrame, thresholds: dict, cfg: dict, round_n: int = 1, shift: str | None = None,
               on_sheet=()):
     """Strata, the draw and the sheet files in `folder`. Returns (marked, messages, sheet, allocation, writer)."""
-    from amon.cascade.handcheck_draw import draw_round1, draw_round2
+    from amon.cascade.handcheck_draw import draw_round1, draw_tiebreak
     from amon.cascade.handcheck_store import write_round
 
     marked, messages = mark_rows(rows, thresholds)
     if int(round_n) == 1:
         sheet, allocation = draw_round1(marked, cfg)
     else:
-        sheet, allocation = draw_round2(marked, cfg, shift, set(on_sheet))
+        sheet, allocation = draw_tiebreak(marked, cfg, shift, set(on_sheet), int(round_n))
     writer = write_round(folder, sheet, allocation, cfg)
     return marked, messages, sheet, allocation, writer
 
@@ -221,35 +221,49 @@ def run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate:
                    inputs=inputs)
 
 
-def run_draw_round2(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None,
-                    sink=None, inputs=None, tiebreak=None) -> dict:
-    """A tie-break round (D13; rules section 5), once. It refuses before anything else unless stage 08's sealed blind
-    record names a shift. `tiebreak(paths)` reads that record; by default handcheck_labels.stage08_tiebreak_shift,
-    which finds none until step 08's design writes it, so today this always refuses. Only the rehearsal and tests
-    pass a planted reader."""
-    from amon.cascade.handcheck_labels import stage08_tiebreak_shift
+def run_draw_tiebreak(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None = None,
+                      sink=None, inputs=None, tiebreak=None, round_reader=None) -> dict:
+    """A tie-break round (rules section 5; step 08's D8), once. It refuses before anything else unless the latest pinned
+    blind record names a shift. The shift comes from stage08_tiebreak_shift and the round's number from
+    tiebreak_round_number (the record's rounds covered, plus one); no argument of script 07 can name either. Only the
+    rehearsals and tests pass planted readers as `tiebreak` and `round_reader`."""
+    from amon.cascade.handcheck_labels import stage08_tiebreak_shift, tiebreak_round_number
 
-    reader = tiebreak or stage08_tiebreak_shift
-    return guarded("draw_round2", _run_round2, paths=paths, repo=repo, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
-                   state=state, sink=sink or Sink(paths.reports_dir / "draw_round2.log",
-                                                  row_count=int(cfg["allowlist"]["row_count"])),
-                   inputs=inputs, reader=reader)
+    reader = tiebreak or (lambda p: stage08_tiebreak_shift(p, repo=repo, cfg=cfg))
+    numbered = round_reader or (lambda p: tiebreak_round_number(p, repo=repo, cfg=cfg))
+    return guarded("draw_tiebreak", _run_tiebreak, paths=paths, repo=repo, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg,
+                   gate=gate, state=state, sink=sink or Sink(paths.reports_dir / "draw_tiebreak.log",
+                                                             row_count=int(cfg["allowlist"]["row_count"])),
+                   inputs=inputs, reader=reader, numbered=numbered)
 
 
-def _run_round2(*, paths, reader, **kwargs) -> dict:
+def _run_tiebreak(*, paths, reader, numbered, **kwargs) -> dict:
+    from amon.cascade.score_config import max_round
+
     shift = reader(paths)
     if not shift or shift not in tuple(kwargs["cfg"]["shifts"]):
         raise StageError("tiebreak_record")
-    return _run_draw(paths=paths, round_n=2, shift=shift, **kwargs)
+    round_n = numbered(paths)
+    if not isinstance(round_n, int) or isinstance(round_n, bool) or not 2 <= round_n <= max_round(kwargs["cfg"]):
+        raise StageError("tiebreak_record")
+    return _run_draw(paths=paths, round_n=round_n, shift=shift, **kwargs)
+
+
+def sheet_ids(paths, round_n: int) -> list[str]:
+    """Every item id on the sheets of rounds 1 to round_n - 1, read from their sealed keys in code only."""
+    from amon.cascade.handcheck_verify import read_csv
+
+    ids = []
+    for n in range(1, int(round_n)):
+        rows = read_csv(paths.round_dir(n) / "sealed" / "key.csv")
+        at = rows[0].index("item_id")
+        ids += [row[at] for row in rows[1:]]
+    return ids
 
 
 def round1_ids(paths) -> list[str]:
-    """Every item id on round 1's sheet, read from its sealed key in code only."""
-    from amon.cascade.handcheck_verify import read_csv
-
-    rows = read_csv(paths.round_dir(1) / "sealed" / "key.csv")
-    at = rows[0].index("item_id")
-    return [row[at] for row in rows[1:]]
+    """Every item id on round 1's sheet (step 07's rehearsal)."""
+    return sheet_ids(paths, 2)
 
 
 def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate: dict, state: dict | None, sink,
@@ -274,9 +288,10 @@ def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
         since[0] = now
         sink(f"lap {name}: {laps[name]} s")
 
-    stage = "draw" if round_n == 1 else "draw_round2"
-    report, got = run_preflight(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, stage=stage, state=state, log=sink)
-    on_sheet = round1_ids(paths) if round_n != 1 else []
+    stage = "draw" if round_n == 1 else "draw_tiebreak"
+    report, got = run_preflight(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, gate=gate, stage=stage, state=state, log=sink,
+                                round_n=round_n)
+    on_sheet = sheet_ids(paths, round_n) if round_n != 1 else []
     marker = paths.marker_for(round_n)
     thresholds, counts, pins = got["thresholds"], got["counts"], got["pool"]["pins"]
     if inputs is None:
@@ -302,7 +317,8 @@ def _run_draw(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
                                                    "files": list(COMPARED)})
     lap("second_process")
     reads = [*inputs.reads, *(read for read in facts["reads"] if read not in inputs.reads)]
-    rehearsal = {"sha256": cfg["rehearsal"]["sha256"], "commit": cfg["rehearsal"]["commit"]}
+    block = cfg["rehearsal"] if round_n == 1 else cfg["rehearsal_step08"]
+    rehearsal = {"sha256": block["sha256"], "commit": block["commit"]}
     writer.json("sealed/manifest.json", build_manifest(repo=repo, paths=paths, cfg=cfg, tcfg=tcfg, state=state, got=got,
                                                        reads=reads, started=started, clock=clock, rehearsal=rehearsal))
     end_pins = {}

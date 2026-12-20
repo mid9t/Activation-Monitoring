@@ -6,8 +6,9 @@ the approved rehearsal are the accepted ones.
   check 3 is expected to fail until he commits them. Check 5 waits.
 - "rehearse": checks 1 to 4 must pass. The rehearsal opens no held-out split; check 4 reads pins only.
 - "draw": checks 1 to 5 must pass.
-- "draw_round2": a tie-break round (rules section 5). Checks 1 to 4, check 5 on round 2's store, scratch folder and
-  marker, and check 6: round 1's labels are committed (labels_committed(1)).
+- "draw_tiebreak": a tie-break round (rules section 5; step 08's D8, D11), round 2, 3 or 4. Checks 1 to 4; check 5
+  compares the code with step 08's rehearsed commit (rehearsal_step08) and requires the round's store, scratch folder
+  and marker to be absent; check 6 requires labels_committed for every earlier round.
 
 Check 2 is step 06's amendment-aware tag check (check_prereg), not prereg_matches_tag (I-72). A failure prints only
 the check's number and name; its problems go to the sealed report under the hand-check root, never to the terminal.
@@ -22,11 +23,14 @@ from amon.cache.preflight import PreflightError, _git, _result, check_prereg, ch
 from amon.cascade.counts_preflight import WRITES_CONFIG
 from amon.provenance import git_state, sha256_file
 
-STAGES = ("stop_t", "rehearse", "draw", "draw_round2")
-REPORT_NAMES = {"stop_t": "preflight.json", "rehearse": "preflight_rehearsal.json", "draw": "preflight_draw.json",
-                "draw_round2": "preflight_draw_round2.json"}
+STAGES = ("stop_t", "rehearse", "draw", "draw_tiebreak")
+REPORT_NAMES = {"stop_t": "preflight.json", "rehearse": "preflight_rehearsal.json", "draw": "preflight_draw.json"}
 REHEARSAL_KEYS = ("sha256:", "commit:")
 CONFIG = "configs/handcheck.yaml"
+
+
+def report_name(stage: str, round_n: int = 1) -> str:
+    return REPORT_NAMES.get(stage) or f"preflight_draw_round{int(round_n)}.json"
 
 
 def step07_code(repo: Path) -> list[Path]:
@@ -60,7 +64,8 @@ def check_tree(repo: Path, paths, state: dict) -> dict:
     """Check 1: a clean tree; no output under processed/, raw/, prereg/ or the repo; no step 07 code writes a config."""
     from amon.cascade.handcheck_config import path_problems
 
-    outputs = [*paths.outputs(), paths.marker, paths.marker_for(2), paths.scratch(1), paths.scratch(2), paths.failures]
+    outputs = [*paths.outputs(), paths.marker, *(paths.marker_for(n) for n in (2, 3, 4)),
+               *(paths.scratch(n) for n in (1, 2, 3, 4)), paths.failures]
     base = check_tree_and_outputs(repo, outputs, paths.data_root, state=state)
     problems = list(base["problems"]) + path_problems(paths, repo)
     problems += [f"{path.name} writes a config" for path in step07_code(repo) if WRITES_CONFIG.search(path.read_text())]
@@ -135,13 +140,14 @@ def check_stores(repo: Path, paths, tcfg: dict, gate: dict) -> tuple[dict, dict]
 
 def check_rehearsal(repo: Path, paths, cfg: dict, head: str, round_n: int = 1) -> dict:
     """Check 5, for a draw: the rehearsal block is set, rehearsal.json hashes to it, the code is the one rehearsed,
-    and neither the round's store, its scratch folder nor its marker exists."""
-    block = cfg.get("rehearsal") or {}
+    and neither the round's store, its scratch folder nor its marker exists. Round 1 checks step 07's rehearsal; a
+    tie-break round checks step 08's (rehearsal_step08 and reports/step08/rehearsal.json; step 08's D11)."""
+    block = (cfg.get("rehearsal") if int(round_n) == 1 else cfg.get("rehearsal_step08")) or {}
     problems = []
     if str(block.get("sha256")) in ("TBD", "None", "") or str(block.get("commit")) in ("TBD", "None", ""):
         problems.append("the rehearsal block is TBD")
     else:
-        report = paths.reports_dir / "rehearsal.json"
+        report = (paths.reports_dir if int(round_n) == 1 else Path(cfg["score"]["reports_dir"])) / "rehearsal.json"
         if not report.is_file() or sha256_file(report) != block["sha256"]:
             problems.append("rehearsal.json does not hash to the approved SHA-256")
         problems += code_changes_since(repo, str(block["commit"]), head)
@@ -153,19 +159,19 @@ def check_rehearsal(repo: Path, paths, cfg: dict, head: str, round_n: int = 1) -
     return _result(5, "approved_rehearsal", problems)
 
 
-def check_round1_labels(repo: Path, paths, cfg: dict) -> dict:
-    """Check 6, for round 2: round 1's labels amendment is committed and passes labels_committed(1)."""
+def check_earlier_labels(repo: Path, paths, cfg: dict, round_n: int) -> dict:
+    """Check 6, for a tie-break round: labels_committed holds for every earlier round (step 08's D8)."""
     from amon.cascade.handcheck_labels import labels_committed
 
-    ok = labels_committed(1, repo=repo, cfg=cfg, paths=paths)
-    return _result(6, "round1_labels", [] if ok else ["round 1's labels are not committed"])
+    missing = [n for n in range(1, int(round_n)) if not labels_committed(n, repo=repo, cfg=cfg, paths=paths)]
+    return _result(6, "earlier_rounds_labelled", [f"round {n}'s labels are not committed" for n in missing])
 
 
 # --- the run -------------------------------------------------------------------------------------------------------
 
 
 def run_preflight(*, repo: Path, paths, cfg: dict, tcfg: dict, gate: dict, stage: str, state: dict | None = None,
-                  log=print) -> tuple[dict, dict]:
+                  log=print, round_n: int = 1) -> tuple[dict, dict]:
     """Checks in order. At "rehearse" and "draw" the first failure stops it; at "stop_t" every check runs. The report
     (check, name, pass per check) goes to reports/step07/; problems go only to the sealed copy beside the store.
     Returns (report, {"thresholds", "counts", "pool", "amendments"})."""
@@ -187,7 +193,7 @@ def run_preflight(*, repo: Path, paths, cfg: dict, tcfg: dict, gate: dict, stage
         sealed_payload(report)
         if not check_tree_and_outputs(repo, [paths.reports_dir, paths.failures], paths.data_root, state={"commit": "-", "dirty": False})["problems"]:
             paths.reports_dir.mkdir(parents=True, exist_ok=True)
-            (paths.reports_dir / REPORT_NAMES[stage]).write_bytes(json_bytes(report))
+            (paths.reports_dir / report_name(stage, round_n)).write_bytes(json_bytes(report))
             paths.failures.mkdir(parents=True, exist_ok=True)
             (paths.failures / f"preflight_{stage}_problems.json").write_bytes(json_bytes(
                 {"checks": [{"check": c["check"], "name": c["name"], "problems": c.get("problems", [])} for c in checks]}))
@@ -215,10 +221,10 @@ def run_preflight(*, repo: Path, paths, cfg: dict, tcfg: dict, gate: dict, stage
     if got.get("counts") is not None:
         got["amendments"]["step06_counts"] = got["counts"].amendment["commit"]
     need(result)
-    if stage in ("draw", "draw_round2"):
-        round_n = 1 if stage == "draw" else 2
+    if stage in ("draw", "draw_tiebreak"):
+        round_n = 1 if stage == "draw" else int(round_n)
         need(check_rehearsal(repo, paths, cfg, state.get("commit") or "HEAD", round_n))
-    if stage == "draw_round2":
-        need(check_round1_labels(repo, paths, cfg))
+    if stage == "draw_tiebreak":
+        need(check_earlier_labels(repo, paths, cfg, round_n))
     report = finish(all(c["pass"] for c in checks))
     return report, got

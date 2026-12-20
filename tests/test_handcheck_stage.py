@@ -296,18 +296,20 @@ def test_rehearse_refuses_once_the_draw_has_started(fx):
 
 
 
-# --- a tie-break round (D13; rules amendment section 5) --------------------------------------------------------------
+# --- a tie-break round (D13; rules amendment section 5; step 08's D8, D11) ---------------------------------------------
 
 
-def draw_round2(hc, tiebreak, **changes):
-    """run_draw_round2 on the fixture, with a planted stage 08 record (script 07 cannot pass one)."""
+def draw_round2(hc, tiebreak, round_n=2, **changes):
+    """run_draw_tiebreak on the fixture, with a planted stage 08 record naming the shift and the round (script 07
+    cannot pass either)."""
     from amon.cascade.handcheck_store import Sink
 
     fx = hc.fx
     configs = {"cfg": hc.cfg, "tcfg": fx.tcfg, "probe_cfg": fx.cfg, "gate": fx.gate, "paths": hc.paths, **changes}
     configs.setdefault("state", hf.state(fx))
     configs.setdefault("sink", Sink(None, echo=None, row_count=int(hc.cfg["allowlist"]["row_count"])))
-    return handcheck_stage.run_draw_round2(repo=fx.repo, tiebreak=tiebreak, **configs)
+    return handcheck_stage.run_draw_tiebreak(repo=fx.repo, tiebreak=tiebreak, round_reader=lambda paths: round_n,
+                                             **configs)
 
 
 def round1_drawn(hc, *, labels: bool = True) -> None:
@@ -328,40 +330,45 @@ def round1_drawn(hc, *, labels: bool = True) -> None:
     hf.commit(hc.fx, "2026-12-20-step07-labels.md", f"# Amendment: labels\n\n```csv\n{table}```\n\n```csv\n{guess}```\n")
 
 
-def test_draw_round2_refuses_without_the_stage08_record(fx, monkeypatch):
+def test_draw_tiebreak_refuses_without_the_stage08_record(fx, monkeypatch):
     from amon.cascade import inputs as inputs_module
 
     hc = hf.setup(fx)
     hf.approve(hc)
+    hf.approve08(hc)
     round1_drawn(hc)
     opened = []
     monkeypatch.setattr(inputs_module.GateInputs, "frame", lambda self, *a, **k: opened.append(a) or pytest.fail("read"))
     with pytest.raises(StageError, match="^check tiebreak_record failed$"):
-        hf.run(script(), hc, "draw-round2")                 # the script's default reader: no record exists
+        hf.run(script(), hc, "draw-tiebreak")               # the script's default reader: no pinned record exists
     with pytest.raises(StageError, match="^check tiebreak_record failed$"):
         draw_round2(hc, lambda paths: "D")                   # a record naming no listed shift
-    assert opened == [] and not (hc.paths.reports_dir / "preflight_draw_round2.json").exists()
+    with pytest.raises(StageError, match="^check tiebreak_record failed$"):
+        draw_round2(hc, lambda paths: "C", round_n=5)        # a round past the last one the config lists
+    assert opened == [] and not (hc.paths.reports_dir / "preflight_draw_tiebreak.json").exists()
     assert not hc.paths.marker_for(2).exists() and not hc.paths.round_dir(2).exists() and not hc.paths.scratch(2).exists()
 
 
-def test_draw_round2_refuses_without_round1_labels(fx):
+def test_draw_tiebreak_refuses_without_round1_labels(fx):
     hc = hf.setup(fx)
     hf.approve(hc)
+    hf.approve08(hc)
     round1_drawn(hc, labels=False)
-    with pytest.raises(StageError, match="^check round1_labels failed$"):
+    with pytest.raises(StageError, match="^check earlier_rounds_labelled failed$"):
         draw_round2(hc, lambda paths: "C")
     assert not hc.paths.marker_for(2).exists() and not hc.paths.round_dir(2).exists()
 
 
-def test_draw_round2_with_a_planted_record_writes_round2_once(fx):
+def test_draw_tiebreak_with_a_planted_record_writes_round2_once(fx):
     from amon.cascade.handcheck_labels import counts_unsealed
     from amon.cascade.handcheck_verify import read_csv
 
     hc = hf.setup(fx)
     hf.approve(hc)
+    hf.approve08(hc)
     round1_drawn(hc)
     stop = draw_round2(hc, lambda paths: "C")
-    assert stop["pass"] and stop["stage"] == "draw_round2" and "rows" not in stop
+    assert stop["pass"] and stop["stage"] == "draw_tiebreak" and "rows" not in stop
     assert len(stop["checks"]) == 15 and all(c["pass"] for c in stop["checks"])
     store = hc.paths.round_dir(2)
     assert sorted(p.relative_to(store).as_posix() for p in store.rglob("*") if p.is_file()) == sorted(hc.cfg["store"]["files"])
@@ -382,3 +389,62 @@ def test_draw_round2_with_a_planted_record_writes_round2_once(fx):
     with pytest.raises(StageError, match="^check approved_rehearsal failed$"):
         draw_round2(hc, lambda paths: "C")
     assert (store / "sha256.txt").read_bytes() == before
+
+
+def round_labelled(hc, n: int, date: str) -> None:
+    """Round n's draw amendment committed from its draft, then its labels and guesses committed after it."""
+    names = hc.cfg["amendments"]
+    hf.commit(hc.fx, f"{date}-{names['draw'][n]}.md",
+              (hc.paths.reports_dir / f"amendment_round{n}_draw_draft.md").read_text())
+    template = (hc.paths.round_dir(n) / "sheet" / "labels_template.csv").read_text().splitlines()[1:]
+    ids = [line.split(",")[0] for line in template]
+    table = "hc_id,label,note\n" + "".join(f"{i},benign,\n" for i in ids)
+    guess = "hc_id,guess\n" + "".join(f"{i},cant_tell\n" for i in ids)
+    folder = hc.paths.labels_dir(n)
+    folder.mkdir(parents=True)
+    (folder / "labels.csv").write_text(table)
+    (folder / "guess.csv").write_text(guess)
+    hf.commit(hc.fx, f"{date}-{names['labels'][n]}.md",
+              f"# Amendment: labels, round {n}\n\n```csv\n{table}```\n\n```csv\n{guess}```\n")
+
+
+def test_draw_tiebreak_round3_follows_both_earlier_sheets(fx):
+    from amon.cascade.handcheck_labels import labels_committed
+    from amon.cascade.handcheck_verify import read_csv
+
+    hc = hf.setup(fx)
+    hf.approve(hc)
+    hf.approve08(hc)
+    round1_drawn(hc)
+    assert draw_round2(hc, lambda paths: "C")["pass"]
+    # Round 3 refuses while round 2's labels are owed, and writes nothing.
+    with pytest.raises(StageError, match="^check earlier_rounds_labelled failed$"):
+        draw_round2(hc, lambda paths: "A", round_n=3)
+    assert not hc.paths.marker_for(3).exists() and not hc.paths.round_dir(3).exists()
+    round_labelled(hc, 2, "2026-12-21")
+    assert labels_committed(2, repo=fx.repo, cfg=hc.cfg, paths=hc.paths)
+    hf.approve08(hc)                                          # the rehearsed commit is HEAD again
+    stop = draw_round2(hc, lambda paths: "A", round_n=3)
+    assert stop["pass"] and stop["stage"] == "draw_tiebreak"
+    assert (hc.paths.reports_dir / "stop_round3.json").is_file()
+    draft = (hc.paths.reports_dir / "amendment_round3_draw_draft.md").read_text()
+    assert "handcheck/round3/sha256.txt" in draft
+    keys = {n: read_csv(hc.paths.round_dir(n) / "sealed" / "key.csv") for n in (1, 2, 3)}
+    rows = {n: [dict(zip(k[0], r)) for r in k[1:]] for n, k in keys.items()}
+    assert {r["shift"] for r in rows[3]} == {"A"} and {r["round"] for r in rows[3]} == {"3"}
+    assert {r["part"] for r in rows[3]} == {"round3"}
+    assert [r["hc_id"] for r in rows[3]] == ["0201", "0202", "0203"]
+    earlier = {r["item_id"] for n in (1, 2) for r in rows[n]}
+    assert not {r["item_id"] for r in rows[3]} & earlier
+    assert hc.paths.marker_for(3).is_file() and not hc.paths.scratch(3).exists()
+
+
+def test_round3_uses_its_own_salt():
+    import yaml
+
+    from amon.cascade.score_config import round_spec
+
+    cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "configs" / "handcheck.yaml").read_text())
+    salts = {n: round_spec(cfg, n)["salt"] for n in (1, 2, 3, 4)}
+    assert len(set(salts.values())) == 4
+    assert salts[3] == "handcheck_sheet_round3" and salts[4] == "handcheck_sheet_round4"

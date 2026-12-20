@@ -27,6 +27,8 @@ def handcheck_config(fx) -> dict:
         cfg = load_handcheck_config(Path(__file__).resolve().parents[1] / "configs" / "handcheck.yaml")
     cfg.update({k: (dict(v) if isinstance(v, dict) else v) for k, v in SMALL.items()})
     cfg["allowlist"] = {**cfg["allowlist"], "row_count": SMALL["sheet_rows"]}
+    cfg["score"] = {**cfg["score"], "rounds": {3: {**cfg["score"]["rounds"][3], "hc_first": 201, "hc_last": 203},
+                                               4: {**cfg["score"]["rounds"][4], "hc_first": 301, "hc_last": 303}}}
     return cfg
 
 
@@ -93,6 +95,19 @@ def approve(hc) -> None:
     report = hc.paths.reports_dir / "rehearsal.json"
     report.write_text('{"stage": "rehearse", "pass": true}\n')
     hc.cfg = {**hc.cfg, "rehearsal": {"sha256": sha256_file(report), "commit": git(hc.fx.repo, "rev-parse", "HEAD").strip()}}
+
+
+def approve08(hc) -> None:
+    """What the commit after STOP Y does: step 08's rehearsal.json exists, and rehearsal_step08 names its hash and the
+    HEAD commit. A tie-break draw checks this block, not step 07's (step 08's D11)."""
+    from amon.provenance import sha256_file
+
+    reports = Path(hc.cfg["score"]["reports_dir"])
+    reports.mkdir(parents=True, exist_ok=True)
+    report = reports / "rehearsal.json"
+    report.write_text('{"stage": "rehearse08", "pass": true}\n')
+    hc.cfg = {**hc.cfg, "rehearsal_step08": {"sha256": sha256_file(report),
+                                             "commit": git(hc.fx.repo, "rev-parse", "HEAD").strip()}}
 
 
 def state(fx) -> dict:
