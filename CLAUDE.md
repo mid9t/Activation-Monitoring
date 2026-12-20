@@ -10,7 +10,7 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 - Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/guard_inputs/`, `$AMON_DATA/llm/`, `$AMON_DATA/probes/`, `$AMON_DATA/gate1/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
 - `processed_archive/builds/`: past builds. They hold secret rows: keep them local, never upload them, never quote from them.
 - `prereg/`: the Gate 1 memo, rubric and amendments. Owned by Ryu.
-- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 07: `docs/Step 07 design Gate 1 counts.md`.
+- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 08: `docs/Step 08 design Gate 1 counts.md`.
 
 ## Pre-registration (never bend these)
 
@@ -20,6 +20,7 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 - Never create, move or delete a git tag (`gate1-prereg`, later `freeze`).
 - Held-out data (`heldout_*`, and the held-out reads of `diag_*`): no training, fitting, thresholding or non-baseline scoring until `prereg/freeze.json` exists. `src/amon/guard.py` enforces this; never weaken or bypass it. Add a guard purpose only when the design doc lists its splits and columns. Ryu approves it at the stop the doc names, before it opens any held-out file.
 - Labels come from sources. Never relabel by judgment.
+- The seal: until `counts_unsealed()` is true, never open, print or quote the counts store, any `sealed/` folder, `handcheck/failures/`, Ryu's label working copies, the labels amendment's csv blocks or any sheet text. Code reads them only through `load_counts`, `labels_committed` and step 08's readers, and output holds only pass or fail, hashes and what the current design allows.
 
 ## Git
 
