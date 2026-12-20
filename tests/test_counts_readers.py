@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pandas as pd
 import pytest
@@ -144,15 +146,25 @@ def counts_store(fx, *, commit: bool = True) -> tuple[Path, dict]:
 
 
 def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
-    """Stage 08 is locked until step 08's design (Ryu's ruling O2 on step 07): it refuses before it opens anything.
-    Stage 09 still reads the counts through load_counts only."""
+    """Stage 08 reads the counts only through load_counts, after its preflight passes: with the store unpinned and no
+    step 08 amendment, its blind command refuses before it opens anything (step 08's D4). Stage 09 still reads the
+    counts through load_counts only."""
     stage08, stage09 = script("08_handcheck_score.py"), script("09_gate1_decide.py")
     import amon.cascade.counts_store as counts_store_module
+    from amon.cascade.handcheck_config import load_handcheck_config
+    from amon.cascade.score_config import score_paths
+    from amon.cascade.score_stage import StageError08
+    from amon.config import load_config
 
     store, payload = counts_store(fx, commit=False)
-    monkeypatch.setattr(counts_store_module, "load_counts", lambda *a, **k: pytest.fail("stage 08 opened the counts"))
-    with pytest.raises(SystemExit, match="step 08's design"):
-        stage08.main([])
+    opened = []
+    monkeypatch.setattr(counts_store_module, "load_counts", lambda *a, **k: opened.append(1))
+    with mock.patch.dict(os.environ, {"AMON_DATA": str(fx.data)}):
+        hcfg = load_handcheck_config(Path(__file__).resolve().parents[1] / "configs" / "handcheck.yaml")
+    with pytest.raises(StageError08, match="^check "):
+        stage08.stage(fx.repo, "blind", cfg=hcfg, gate=load_config("gate1.yaml"),
+                      paths=score_paths(hcfg, fx.data, fx.repo))
+    assert opened == []
     monkeypatch.undo()
     monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)
     monkeypatch.setattr(stage09, "prereg_matches_tag", lambda root: None)     # step 09 replaces it (I-72)

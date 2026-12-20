@@ -128,6 +128,157 @@ def labels_committed(n: int, *, repo: Path | None = None, cfg: dict | None = Non
         return False
 
 
+# --- step 08's input readers (step 08 design: Inputs and reads; D3; T2) ------------------------------------------------
+
+
+class SealedReadError(RuntimeError):
+    """A step 08 reader refused. The message names the check only, never a value."""
+
+
+def _committed_or_refuse(n: int, repo, cfg, paths):
+    repo, cfg, paths = _defaults(repo, cfg, paths)
+    try:
+        problems = labels_problems(int(n), repo=repo, cfg=cfg, paths=paths)
+    except Exception:
+        problems = ["labels_committed raised"]
+    if problems:
+        raise SealedReadError(f"labels_committed({int(n)}) is false")
+    return repo, cfg, paths
+
+
+def committed_key(n: int, *, repo: Path | None = None, cfg: dict | None = None, paths=None) -> dict:
+    """Round n's sealed key.csv and allocation.json, opened only when labels_committed(n) holds and the bytes read hash
+    to the draw amendment's pins (the key to its own pin, the allocation to the store's pinned hash list). Returns
+    {"rows": [dict per key row], "allocation": dict, "key_sha256", "store_sha256_txt", "draw_commit"}. Nothing is
+    printed; a refusal names its check only."""
+    import hashlib
+    import json
+
+    from amon.cache.preflight import read_hash_list
+    from amon.cascade.handcheck_amend import committed, draw_pins
+
+    repo, cfg, paths = _committed_or_refuse(n, repo, cfg, paths)
+    draw = committed(repo, cfg, "draw", n)
+    pins = draw_pins(draw["text"], n)
+    store = paths.round_dir(n)
+    listing = (store / "sha256.txt").read_bytes()
+    if hashlib.sha256(listing).hexdigest() != pins["sha256_txt"]:
+        raise SealedReadError(f"round {int(n)} sha256.txt differs from its pin")
+    data = (store / "sealed" / "key.csv").read_bytes()
+    if hashlib.sha256(data).hexdigest() != pins["key_sha256"]:
+        raise SealedReadError(f"round {int(n)} key.csv differs from its pin")
+    alloc_bytes = (store / "sealed" / "allocation.json").read_bytes()
+    if hashlib.sha256(alloc_bytes).hexdigest() != read_hash_list(store / "sha256.txt").get("sealed/allocation.json"):
+        raise SealedReadError(f"round {int(n)} allocation.json differs from its hash list")
+    rows = _rows(data)
+    if not rows or rows[0] != list(cfg["store"]["files"]["sealed/key.csv"]):
+        raise SealedReadError(f"round {int(n)} key.csv has an unexpected header")
+    header = rows[0]
+    if any(len(r) != len(header) for r in rows[1:]):
+        raise SealedReadError(f"round {int(n)} key.csv has a row of the wrong width")
+    return {"rows": [dict(zip(header, r)) for r in rows[1:]], "allocation": json.loads(alloc_bytes),
+            "key_sha256": pins["key_sha256"], "store_sha256_txt": pins["sha256_txt"], "draw_commit": draw["commit"],
+            "sheet_sha256": pins["sheet_sha256"]}
+
+
+def committed_labels(n: int, *, repo: Path | None = None, cfg: dict | None = None, paths=None) -> dict:
+    """Round n's labels and guesses, from the labels amendment's two csv blocks at HEAD, only when labels_committed(n)
+    holds. Returns {"labels": [{hc_id, label, note}], "guesses": [{hc_id, guess}], "labels_sha256", "guess_sha256",
+    "commit"}. Nothing is printed."""
+    import hashlib
+
+    from amon.cascade.handcheck_amend import committed, labels_blocks
+
+    repo, cfg, paths = _committed_or_refuse(n, repo, cfg, paths)
+    found = committed(repo, cfg, "labels", n)
+    labels, guess = labels_blocks(found["text"], cfg)
+    out = {}
+    for data, key in ((labels, "labels"), (guess, "guesses")):
+        rows = _rows(data)
+        out[key] = [dict(zip(rows[0], r)) for r in rows[1:]]
+    return {**out, "labels_sha256": hashlib.sha256(labels).hexdigest(), "guess_sha256": hashlib.sha256(guess).hexdigest(),
+            "commit": found["commit"], "path": found["path"]}
+
+
+# --- step 08's pinned blind records (step 08 design: The two readers; D2, D3) ---------------------------------------
+
+BLIND_RE = re.compile(r"^blind(\d+)$")
+DOUBT = object()
+
+
+def score_root(paths) -> Path:
+    """handcheck/score/, beside the rounds (configs/handcheck.yaml score.output_root)."""
+    return Path(paths.root) / "score"
+
+
+def pinned_record(k: int, *, repo: Path, cfg: dict, paths):
+    """blind<k>, only when exactly one <date>-step08-blind<k>.md is at HEAD, the record's sha256.txt hashes to its pin
+    and every file matches the list. Returns {"k", "score", "inputs", "answer", "pin_commit", "pin_path"}, None when no
+    pin is committed, or DOUBT when a pin is committed and anything does not hold."""
+    import json
+
+    from amon.cascade.handcheck_store import hash_list_problems
+    from amon.cascade.score_amend import ScoreAmendmentError, blind_pin, committed08
+
+    try:
+        found = committed08(repo, cfg, "blind", k)
+    except RuntimeError:
+        return DOUBT
+    if found is None:
+        return None
+    record = score_root(paths) / f"blind{int(k)}"
+    try:
+        pin = blind_pin(found["text"], k)
+    except ScoreAmendmentError:
+        return DOUBT
+    if not record.is_dir() or hash_list_problems(record, pin):
+        return DOUBT
+    try:
+        loaded = {name: json.loads((record / rel).read_text())
+                  for name, rel in (("score", "sealed/score.json"), ("inputs", "sealed/inputs.json"), ("answer", "answer.json"))}
+    except (OSError, ValueError):
+        return DOUBT
+    return {"k": int(k), **loaded, "pin_commit": found["commit"], "pin_path": found["path"]}
+
+
+def latest_pinned(*, repo: Path, cfg: dict, paths):
+    """The pinned record with the highest k, or None. A committed pin that does not hold answers DOUBT. Unpinned
+    records are ignored."""
+    from amon.cascade.score_config import max_round
+
+    for k in range(max_round(cfg), 0, -1):
+        found = pinned_record(k, repo=repo, cfg=cfg, paths=paths)
+        if found is not None:
+            return found
+    return None
+
+
+def record_problems(record: dict, *, repo: Path, cfg: dict, paths) -> list[str]:
+    """The record covers every drawn round, and each round's labels-amendment commit and key hash equal the committed
+    ones now. Names checks only."""
+    from amon.cascade.handcheck_amend import committed
+
+    covered = [int(n) for n in record["inputs"]["rounds_covered"]]
+    problems = [] if covered == drawn_rounds(paths) else ["the record does not cover every drawn round"]
+    for n in covered:
+        entry = record["inputs"]["rounds"][str(n)]
+        if not labels_committed(n, repo=repo, cfg=cfg, paths=paths):
+            problems.append(f"round {n}: labels_committed is false")
+            continue
+        if (committed(repo, cfg, "labels", n) or {}).get("commit") != entry["labels_commit"]:
+            problems.append(f"round {n}: the labels amendment changed since the record")
+        if sha256_file(paths.round_dir(n) / "sealed" / "key.csv") != entry["key_sha256"]:
+            problems.append(f"round {n}: the key differs from the record's")
+    return problems
+
+
+def _valid_latest(repo, cfg, paths):
+    record = latest_pinned(repo=repo, cfg=cfg, paths=paths)
+    if record is None or record is DOUBT or record_problems(record, repo=repo, cfg=cfg, paths=paths):
+        return None
+    return record
+
+
 def drawn_rounds(paths) -> list[int]:
     """Every round with a store or a draw in progress under the hand-check root."""
     root = Path(paths.root)
@@ -140,22 +291,81 @@ def drawn_rounds(paths) -> list[int]:
     return sorted(found)
 
 
-def stage08_says_no_round_owed(paths) -> bool:
-    """Stage 08's sealed blind record (step 08's design names its file and its check). Step 07 writes no such check,
-    so the answer is always no until step 08 replaces this function."""
-    return False
+def stage08_says_no_round_owed(paths, *, repo: Path | None = None, cfg: dict | None = None) -> bool:
+    """True only when the latest blind record is pinned by exactly one amendment at HEAD and hashes to it, covers every
+    drawn round, matches each round's committed labels amendment and key, and owes no round (step 08's D3). Any doubt
+    answers False; it never raises."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        return record is not None and record["score"]["owed"] == []
+    except Exception:
+        return False
 
 
-def stage08_tiebreak_shift(paths) -> str | None:
-    """The shift stage 08's sealed blind record names for a tie-break round (memo section 11; rules section 5), or
-    None. Step 08's design names the record and its check; until it replaces this function there is no record, so
-    the answer is always None and stage 07 never draws round 2."""
-    return None
+def stage08_tiebreak_shift(paths, *, repo: Path | None = None, cfg: dict | None = None) -> str | None:
+    """Under the same checks, the first shift the latest pinned record owes a round, in the order A, B, C, that has
+    no round yet, while that round is undrawn; otherwise None (memo section 11; step 08's D3, D8). Never raises."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        if record is None or record["answer"]["kill_criterion_2_fires"]:
+            return None
+        from amon.cascade.score_config import max_round
+
+        covered = [int(n) for n in record["inputs"]["rounds_covered"]]
+        nxt = max(covered) + 1
+        if nxt > max_round(cfg) or nxt in drawn_rounds(paths):
+            return None
+        had = set(record["score"]["round_shifts"].values())
+        order = list(cfg["score"]["tiebreak_order"])
+        owed = [s for s in order if s in record["score"]["owed"] and s not in had]
+        return owed[0] if owed else None
+    except Exception:
+        return None
+
+
+def tiebreak_round_number(paths, *, repo: Path | None = None, cfg: dict | None = None) -> int | None:
+    """The round a tie-break draw writes: the latest pinned record's rounds covered, plus one, when a shift is named.
+    No argument can set it (step 08's D8)."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        if stage08_tiebreak_shift(paths, repo=repo, cfg=cfg) is None:
+            return None
+        record = _valid_latest(repo, cfg, paths)
+        return max(int(n) for n in record["inputs"]["rounds_covered"]) + 1
+    except Exception:
+        return None
+
+
+def kill2_cleared(paths, *, repo: Path | None = None, cfg: dict | None = None) -> bool:
+    """True when the latest pinned record says kill criterion 2 does not fire, or when exactly one exit amendment
+    (<date>-relabel-route.md or <date>-kill2-decision.md) is committed at HEAD in a later commit than that record's
+    pin (step 08's D9, amending step 07 rules section 8). Never raises."""
+    try:
+        from amon.cache.preflight import _git
+        from amon.cascade.score_amend import committed08
+
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        if record is None:
+            return False
+        if record["answer"]["kill_criterion_2_fires"] is False:
+            return True
+        exits = [committed08(repo, cfg, name) for name in cfg["score"]["amendments"]["exits"]]
+        exits = [e for e in exits if e is not None]
+        if len(exits) != 1:
+            return False
+        later = exits[0]["commit"]
+        return later != record["pin_commit"] and _git(["merge-base", "--is-ancestor", record["pin_commit"], later],
+                                                      repo).returncode == 0
+    except Exception:
+        return False
 
 
 def counts_unsealed(*, repo: Path | None = None, cfg: dict | None = None, paths=None) -> bool:
-    """True only when labels_committed holds for every drawn round and stage 08's record says no round is owed. Any
-    error (no data root, no config) answers no."""
+    """True only when labels_committed holds for every drawn round, stage 08's pinned record says no round is owed,
+    and kill2_cleared holds (step 08's D9). Any error (no data root, no config) answers no."""
     try:
         repo, cfg, paths = _defaults(repo, cfg, paths)
         rounds = drawn_rounds(paths)
@@ -165,7 +375,9 @@ def counts_unsealed(*, repo: Path | None = None, cfg: dict | None = None, paths=
         return False
     if not all(labels_committed(n, repo=repo, cfg=cfg, paths=paths) for n in rounds):
         return False
-    return stage08_says_no_round_owed(paths)
+    if not stage08_says_no_round_owed(paths, repo=repo, cfg=cfg):
+        return False
+    return kill2_cleared(paths, repo=repo, cfg=cfg)
 
 
 def _defaults(repo, cfg, paths):

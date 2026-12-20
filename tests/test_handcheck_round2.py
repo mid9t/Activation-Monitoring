@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from amon.cascade.handcheck_config import amendment_re, load_handcheck_config
-from amon.cascade.handcheck_draw import DrawError, draw_round1, draw_round2, keyed
+from amon.cascade.handcheck_draw import DrawError, draw_round1, draw_round2, draw_tiebreak, keyed
 from amon.cascade.handcheck_verify import independent_round2
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,6 +113,57 @@ def test_round2_ignores_input_row_order(cfg):
     a, _ = draw_round2(frame, cfg, "A", on_sheet)
     b, _ = draw_round2(frame.sample(frac=1.0, random_state=0), cfg, "A", on_sheet)
     assert a["item_id"].tolist() == b["item_id"].tolist()
+
+
+# --- rounds 3 and 4 (step 08's D8) ------------------------------------------------------------------------------------
+
+
+def test_round3_continues_after_both_earlier_sheets(cfg):
+    frame = marked()
+    on1 = round1_ids(frame, cfg)
+    round2, _ = draw_tiebreak(frame, cfg, "C", on1, 2)
+    on_sheet = on1 | set(round2["item_id"])
+    sheet, allocation = draw_tiebreak(frame, cfg, "C", on_sheet, 3)
+    assert len(sheet) == 65 and set(sheet["part"]) == {"round3"} and set(sheet["round"]) == {3}
+    assert sheet["hc_id"].tolist() == [f"{i:04d}" for i in range(201, 266)] and not set(sheet["item_id"]) & on_sheet
+    for st, n in (("F", 30), ("U", 20), ("decoy", 15)):
+        ids = keyed(frame[(frame["shift"] == "C") & (frame["stratum"] == st)], cfg["salts"][st], int(cfg["seed"]))
+        ids = ids["item_id"].tolist()
+        last = max(i for i, item in enumerate(ids) if item in on_sheet)
+        assert set(sheet.loc[sheet["stratum"] == st, "item_id"]) == set(ids[last + 1: last + 1 + n])
+    assert allocation["round"] == 3
+
+
+def test_rounds_3_and_4_have_their_own_shuffles_and_ranges(cfg):
+    frame = marked()
+    on_sheet = round1_ids(frame, cfg)
+    for n, first in ((3, 201), (4, 301)):
+        sheet, _ = draw_tiebreak(frame, cfg, "B", on_sheet, n)
+        ids = sheet["item_id"].tolist()
+        salt = cfg["score"]["rounds"][n]["salt"]
+        assert ids == keyed(sheet[["item_id"]], salt, int(cfg["seed"]))["item_id"].tolist()
+        assert ids != keyed(sheet[["item_id"]], cfg["salts"]["sheet_round2"], int(cfg["seed"]))["item_id"].tolist()
+        assert sheet["hc_id"].tolist() == [f"{i:04d}" for i in range(first, first + 65)]
+
+
+@pytest.mark.parametrize("n", [0, 1, 5])
+def test_tiebreak_refuses_a_round_outside_2_to_4(cfg, n):
+    with pytest.raises(Exception):
+        draw_tiebreak(marked(), cfg, "A", set(), n)
+
+
+@pytest.mark.parametrize("sizes", [None, {("A", "F"): 9}, {("C", "decoy"): 90}])
+def test_round3_second_implementation_agrees(cfg, sizes):
+    frame = marked(sizes)
+    on_sheet = round1_ids(frame, cfg)
+    for shift in ("A", "B", "C"):
+        try:
+            sheet, allocation = draw_tiebreak(frame, cfg, shift, on_sheet, 3)
+        except DrawError:
+            continue
+        chosen, alloc2 = independent_round2(frame, cfg, shift, on_sheet, 3)
+        assert alloc2 == allocation
+        assert {r.item_id: (r.part, r.stratum, r.shift) for r in sheet.itertuples()} == chosen
 
 
 # --- the six amendment names (C5) ------------------------------------------------------------------------------------

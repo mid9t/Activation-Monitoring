@@ -563,7 +563,7 @@ def _rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
               sizes: dict | None) -> dict:
     from amon.cascade.counts_store import json_bytes
     from amon.cascade.handcheck_preflight import run_preflight
-    from amon.cascade.handcheck_stage import StageError, _peak_mb, read_rows, round1_ids, run_draw_round2
+    from amon.cascade.handcheck_stage import StageError, _peak_mb, read_rows, round1_ids, run_draw_tiebreak
     from amon.cascade.handcheck_store import Sink, allowed_line, sealed_payload
     from amon.cascade.handcheck_verify import independent_round2
 
@@ -621,8 +621,8 @@ def _rehearse(*, repo: Path, paths, cfg: dict, tcfg: dict, probe_cfg: dict, gate
             "labels_checks": False, "seal_closed": False, "fault_changed_byte_handcheck": False}
 
         try:
-            run_draw_round2(repo=repo, paths=sandbox.paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate, state=state,
-                            sink=inner)
+            run_draw_tiebreak(repo=repo, paths=sandbox.paths, cfg=cfg, tcfg=tcfg, probe_cfg=probe_cfg, gate=gate,
+                              state=state, sink=inner)
             refused = False
         except StageError as error:
             refused = error.check == "tiebreak_record" and not sandbox.paths.marker_for(2).exists()

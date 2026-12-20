@@ -93,9 +93,10 @@ def independent_draw(marked: pd.DataFrame, cfg: dict) -> tuple[dict, dict]:
     return chosen, allocation
 
 
-def independent_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) -> tuple[dict, dict]:
-    """Round 2 from the written rules alone: per stratum, the ranked ids of the named shift, cut after the last one
-    already on a sheet; F and U take their n, the decoys take theirs plus both gaps."""
+def independent_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet, round_n: int = 2) -> tuple[dict, dict]:
+    """A tie-break round from the written rules alone: per stratum, the ranked ids of the named shift, cut after the
+    last one already on any sheet; F and U take their n, the decoys take theirs plus both gaps."""
+    part = f"round{int(round_n)}"
     seed, salts, r2 = int(cfg["seed"]), cfg["salts"], cfg["round2"]
     seen = {str(i) for i in on_sheet}
     rest, sizes = {}, {}
@@ -109,13 +110,13 @@ def independent_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) ->
     for st in ("F", "U"):
         rows = rest[st][: int(r2[f"n_{st}"])]
         taken[st] = len(rows)
-        chosen.update({item: ("round2", st, shift) for item in rows})
+        chosen.update({item: (part, st, shift) for item in rows})
     fill = {st: int(r2[f"n_{st}"]) - taken[st] for st in ("F", "U")}
     n_decoys = int(r2["n_decoys"]) + fill["F"] + fill["U"]
     rows = rest["decoy"][:n_decoys]
     taken["decoy"] = len(rows)
-    chosen.update({item: ("round2", "decoy", shift) for item in rows})
-    allocation = {"round": 2, "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
+    chosen.update({item: (part, "decoy", shift) for item in rows})
+    allocation = {"round": int(round_n), "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
                   "stratum_sizes": sizes}
     return chosen, allocation
 
@@ -168,9 +169,10 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     p += rules_problems(cfg, (run["amendment_files"].get("rules") or {}).get("text"))
     checks.append(_check(2, "amendments", p))
 
-    # 3. Rehearsal
-    block = cfg.get("rehearsal") or {}
-    report = paths.reports_dir / "rehearsal.json"
+    # 3. Rehearsal: round 1 against step 07's; a tie-break round against step 08's (step 08's D11).
+    block = cfg.get("rehearsal") if round_n == 1 else cfg.get("rehearsal_step08")
+    block = block or {}
+    report = paths.reports_dir / "rehearsal.json" if round_n == 1 else Path(cfg["score"]["reports_dir"]) / "rehearsal.json"
     p = []
     if str(block.get("sha256")) in ("TBD", "None", "") or not report.is_file() or sha256_file(report) != block.get("sha256"):
         p.append("rehearsal.json does not hash to the approved SHA-256")
@@ -187,7 +189,7 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     if round_n == 1:
         chosen, alloc2 = independent_draw(marked, cfg)
     else:
-        chosen, alloc2 = independent_round2(marked, cfg, shift, on_sheet)
+        chosen, alloc2 = independent_round2(marked, cfg, shift, on_sheet, round_n)
     p = [] if json.loads(json.dumps(alloc2)) == allocation else ["allocation.json differs from the second implementation"]
     checks.append(_check(6, "allocation", p))
 
@@ -199,7 +201,7 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     if got != chosen:
         p.append("key.csv's rows are not the first in keyed-hash order")
     if round_n != 1 and set(got) & {str(i) for i in on_sheet}:
-        p.append("a round 2 row was already on a sheet")
+        p.append("a tie-break row was already on a sheet")
     checks.append(_check(7, "order", p))
 
     # 8. Size
@@ -212,10 +214,13 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
         if set(key.loc[key["part"] == "b_supplement", "shift"]) - {cfg["supplement"]["shift"]}:
             p.append("a supplement row is not from B")
     else:
-        first, last = int(cfg["round2"]["hc_first"]), int(cfg["round2"]["hc_last"])
+        from amon.cascade.score_config import round_spec
+
+        spec = round_spec(cfg, round_n)
+        first, last = spec["hc_first"], spec["hc_last"]
         n = last - first + 1
-        if set(key["part"]) != {"round2"} or set(key["shift"]) != {shift}:
-            p.append("a round 2 row is not from the named shift")
+        if set(key["part"]) != {f"round{round_n}"} or set(key["shift"]) != {shift}:
+            p.append("a tie-break row is not from the named shift")
     if len(key) != n or len(sample) != n:
         p.append("the sheet does not have the fixed number of rows")
     if set(key["round"].astype(str)) != {str(round_n)}:
@@ -230,7 +235,12 @@ def run_verify(*, root: Path, marked: pd.DataFrame, messages: dict, cfg: dict, c
     want_ids = [f"{i:04d}" for i in range(first, first + n)]
     if sample["hc_id"].tolist() != want_ids:
         p.append("hc_ids are not the round's fixed range in order")
-    salt = cfg["salts"]["sheet"] if round_n == 1 else cfg["salts"]["sheet_round2"]
+    if round_n == 1:
+        salt = cfg["salts"]["sheet"]
+    else:
+        from amon.cascade.score_config import round_spec
+
+        salt = round_spec(cfg, round_n)["salt"]
     if key["item_id"].tolist() != _ranked(key["item_id"].tolist(), int(cfg["seed"]), salt):
         p.append("hc_ids do not follow one shuffle")
     page = (root / "sheet" / "sheet.html").read_bytes()

@@ -27,6 +27,10 @@ def load_handcheck_config(path: Path | None = None) -> dict:
     data = load_yaml(Path(path) if path else configs_dir() / "handcheck.yaml")
     for key in ROOTS:
         data[key] = _expand(data[key])
+    if isinstance(data.get("score"), dict):                     # step 08's roots (score_config.SCORE_ROOTS)
+        data["score"] = dict(data["score"])
+        for key in ("output_root", "reports_dir", "counts_report"):
+            data["score"][key] = _expand(data["score"][key])
     return data
 
 

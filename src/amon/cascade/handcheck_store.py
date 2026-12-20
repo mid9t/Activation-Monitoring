@@ -24,7 +24,7 @@ from amon.provenance import sha256_file
 
 PREFLIGHT_CHECKS = ("tree_and_outputs", "prereg_and_amendments", "rubric_and_rules", "thresholds_counts_pool",
                     "approved_rehearsal", "round1_labels")
-ROUND2_CHECKS = ("tiebreak_record",)
+ROUND2_CHECKS = ("tiebreak_record", "earlier_rounds_labelled")
 VERIFY_CHECKS = ("inputs", "amendments", "rehearsal", "pool", "strata", "allocation", "order", "size", "sheet", "key",
                  "text", "determinism", "guard", "seal", "outputs_and_manifest")
 DRAW_CHECKS = ("decoy_fill", "no_item_twice", "size")
@@ -42,7 +42,7 @@ STOP_FIELDS = frozenset({"stage", "commit", "code_dirty", "checks", "pass", "has
                          "rehearsed_commit", "amendments", "started", "ended", "seconds", "timings", "memory", "machine",
                          "rows", "store_sha256_txt", "key_sha256", "sheet_sha256", "marker", "failed_checks",
                          "invented_sheet"})
-STAGES = frozenset({"stop_t", "rehearse", "draw", "draw_round2", "labels"})
+STAGES = frozenset({"stop_t", "rehearse", "draw", "draw_round2", "draw_tiebreak", "labels"})
 AMENDMENT_KINDS = frozenset({"pool_a", "step06_rules", "step06_counts", "step05_thresholds", "rubric", "rules", "draw",
                              "labels"})
 ROW_COUNT = 90
@@ -251,7 +251,7 @@ LINE_FORMS = (
     re.compile(rf"rows: {ROW_COUNT}"),
     re.compile(r"lap [a-z_]+: \d+(\.\d+)? s"),
     re.compile(r"wrote [\w./-]+\.(json|csv|txt|md|html|log)"),
-    re.compile(r"(preflight|rehearse|draw|draw_round2|verify|labels_committed|counts_unsealed): (pass|FAIL|start|done|false|true)"),
+    re.compile(r"(preflight|rehearse|draw|draw_round2|draw_tiebreak|verify|labels_committed|counts_unsealed): (pass|FAIL|start|done|false|true)"),
     re.compile(r"STOP [TUVW]: see [\w./-]+\.md"),
 )
 

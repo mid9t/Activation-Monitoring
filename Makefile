@@ -2,7 +2,7 @@ PYTHONPATH := src
 export PYTHONPATH
 PY ?= .venv/bin/python
 
-.PHONY: test data cache llm probe thresholds counts handcheck signals
+.PHONY: test data cache llm probe thresholds counts handcheck score signals
 
 test:
 	$(PY) -m pytest
@@ -27,6 +27,9 @@ counts:
 
 handcheck:
 	$(PY) scripts/07_handcheck_sample.py draw
+
+score:
+	$(PY) scripts/08_handcheck_score.py blind
 
 signals:
 	$(PY) scripts/10_fit_signals.py
