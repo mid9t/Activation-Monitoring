@@ -307,7 +307,12 @@ def test_failed_check_prints_no_value():
     assert not any(ch.isdigit() for ch in message.replace("report.json", ""))
 
 
-def test_counts_report_refuses_before_labels(tmp_path):
+def test_counts_report_refuses_before_labels(tmp_path, monkeypatch):
+    """06b refuses while sealed. The data root is an empty tmp folder, never the real $AMON_DATA, so the test does not
+    depend on the live seal (which opened at step 08) and opens no real store."""
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AMON_DATA", str(data))
     spec = importlib.util.spec_from_file_location("script_06b", ROOT / "scripts" / "06b_counts_report.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -315,9 +320,10 @@ def test_counts_report_refuses_before_labels(tmp_path):
         module.main([])
     assert module.counts_unsealed() is False
     out = subprocess.run([str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "scripts" / "06b_counts_report.py")], capture_output=True, text=True,
-                         env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
+                         env={**os.environ, "AMON_DATA": str(data), "PYTHONPATH": str(ROOT / "src")})
     assert out.returncode != 0 and "sealed" in out.stderr
     assert "open(" not in (ROOT / "scripts" / "06b_counts_report.py").read_text()
+    assert list(data.rglob("*")) == []
 
 
 def _repo_with_store(tmp_path, store_cfg):
