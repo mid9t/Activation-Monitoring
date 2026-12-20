@@ -20,7 +20,7 @@ import pandas as pd
 from amon.data.textutil import order_key
 
 STRATA = ("F", "U", "decoy")
-PARTS = ("memo", "b_supplement", "round2")
+PARTS = ("memo", "b_supplement", "round2", "round3", "round4")
 
 
 class DrawError(RuntimeError):
@@ -206,12 +206,19 @@ def after_drawn(ordered: pd.DataFrame, on_sheet: set) -> pd.DataFrame:
     return ordered.iloc[start:]
 
 
-def draw_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) -> tuple[pd.DataFrame, dict]:
-    """Round 2 from `shift` only: round2's n_F F and n_U U, the next rows in the strata's keyed orders after every row
-    already on a sheet, any shortfall added to the decoys' n, then that many decoys the same way. One shuffle with
-    the round 2 salt; hc_ids hc_first to hc_last. Refuses (a check name only) when the shift is not listed, when the
-    decoys cannot fill, or when the size is not fixed."""
+def draw_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet, round_n: int = 2) -> tuple[pd.DataFrame, dict]:
+    """A tie-break round from `shift` only (round 2, or rounds 3 and 4 under step 08's D8): round2's n_F F and n_U U,
+    the next rows in the strata's keyed orders after every row already on any sheet, any shortfall added to the
+    decoys' n, then that many decoys the same way. One shuffle with the round's salt; hc_ids from the round's range;
+    part round<N>. Refuses (a check name only) when the shift is not listed, when the decoys cannot fill, or when the
+    size is not fixed."""
+    from amon.cascade.score_config import round_spec
+
     seed, salts, r2 = int(cfg["seed"]), cfg["salts"], cfg["round2"]
+    round_n = int(round_n)
+    if round_n < 2:
+        raise DrawError("tiebreak_record")
+    spec = round_spec(cfg, round_n)
     if shift not in tuple(cfg["shifts"]):
         raise DrawError("tiebreak_record")
     if marked["item_id"].duplicated().any():
@@ -232,15 +239,18 @@ def draw_round2(marked: pd.DataFrame, cfg: dict, shift: str, on_sheet) -> tuple[
         raise DrawError("decoy_fill")
     taken["decoy"] = len(rows)
     pieces.append(rows)
-    drawn = pd.concat(pieces, ignore_index=True).assign(part="round2")
+    drawn = pd.concat(pieces, ignore_index=True).assign(part=f"round{round_n}")
     if drawn["item_id"].duplicated().any() or drawn["item_id"].astype(str).isin(on_sheet).any():
         raise DrawError("no_item_twice")
-    first, last = int(r2["hc_first"]), int(r2["hc_last"])
+    first, last = spec["hc_first"], spec["hc_last"]
     if len(drawn) != last - first + 1:
         raise DrawError("size")
-    sheet = keyed(drawn, salts["sheet_round2"], seed)
+    sheet = keyed(drawn, spec["salt"], seed)
     sheet.insert(0, "hc_id", [f"{i:04d}" for i in range(first, last + 1)])
-    sheet["round"] = 2
-    allocation = {"round": 2, "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
+    sheet["round"] = round_n
+    allocation = {"round": round_n, "shift": shift, "taken": taken, "fill": fill, "decoys_after_fill": n_decoys,
                   "stratum_sizes": {st: int((marked["stratum"].eq(st) & marked["shift"].eq(shift)).sum()) for st in STRATA}}
     return sheet.reset_index(drop=True), allocation
+
+
+draw_tiebreak = draw_round2        # step 08's name for it (D8): one function draws rounds 2 to 4

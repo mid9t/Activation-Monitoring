@@ -184,9 +184,12 @@ def test_seal_stays_closed_without_the_stage08_record(study):
     study.amendment()
     assert study.ok()
     assert not counts_unsealed(repo=study.repo, cfg=study.cfg, paths=study.paths)
-    # With stage 08's record saying no round is owed (step 08 replaces this function), it opens.
+    # Stage 08's pinned record saying no round is owed is not enough alone: kill criterion 2 must be cleared too
+    # (step 08's D9). With both, it opens. test_score_seal plants real pinned records.
     with mock.patch("amon.cascade.handcheck_labels.stage08_says_no_round_owed", return_value=True):
-        assert counts_unsealed(repo=study.repo, cfg=study.cfg, paths=study.paths)
+        assert not counts_unsealed(repo=study.repo, cfg=study.cfg, paths=study.paths)
+        with mock.patch("amon.cascade.handcheck_labels.kill2_cleared", return_value=True):
+            assert counts_unsealed(repo=study.repo, cfg=study.cfg, paths=study.paths)
 
 
 def test_round2_needs_its_own_labels(study):

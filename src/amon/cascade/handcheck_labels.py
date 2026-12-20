@@ -291,22 +291,81 @@ def drawn_rounds(paths) -> list[int]:
     return sorted(found)
 
 
-def stage08_says_no_round_owed(paths) -> bool:
-    """Stage 08's sealed blind record (step 08's design names its file and its check). Step 07 writes no such check,
-    so the answer is always no until step 08 replaces this function."""
-    return False
+def stage08_says_no_round_owed(paths, *, repo: Path | None = None, cfg: dict | None = None) -> bool:
+    """True only when the latest blind record is pinned by exactly one amendment at HEAD and hashes to it, covers every
+    drawn round, matches each round's committed labels amendment and key, and owes no round (step 08's D3). Any doubt
+    answers False; it never raises."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        return record is not None and record["score"]["owed"] == []
+    except Exception:
+        return False
 
 
-def stage08_tiebreak_shift(paths) -> str | None:
-    """The shift stage 08's sealed blind record names for a tie-break round (memo section 11; rules section 5), or
-    None. Step 08's design names the record and its check; until it replaces this function there is no record, so
-    the answer is always None and stage 07 never draws round 2."""
-    return None
+def stage08_tiebreak_shift(paths, *, repo: Path | None = None, cfg: dict | None = None) -> str | None:
+    """Under the same checks, the first shift the latest pinned record owes a round, in the order A, B, C, that has
+    no round yet, while that round is undrawn; otherwise None (memo section 11; step 08's D3, D8). Never raises."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        if record is None or record["answer"]["kill_criterion_2_fires"]:
+            return None
+        from amon.cascade.score_config import max_round
+
+        covered = [int(n) for n in record["inputs"]["rounds_covered"]]
+        nxt = max(covered) + 1
+        if nxt > max_round(cfg) or nxt in drawn_rounds(paths):
+            return None
+        had = set(record["score"]["round_shifts"].values())
+        order = list(cfg["score"]["tiebreak_order"])
+        owed = [s for s in order if s in record["score"]["owed"] and s not in had]
+        return owed[0] if owed else None
+    except Exception:
+        return None
+
+
+def tiebreak_round_number(paths, *, repo: Path | None = None, cfg: dict | None = None) -> int | None:
+    """The round a tie-break draw writes: the latest pinned record's rounds covered, plus one, when a shift is named.
+    No argument can set it (step 08's D8)."""
+    try:
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        if stage08_tiebreak_shift(paths, repo=repo, cfg=cfg) is None:
+            return None
+        record = _valid_latest(repo, cfg, paths)
+        return max(int(n) for n in record["inputs"]["rounds_covered"]) + 1
+    except Exception:
+        return None
+
+
+def kill2_cleared(paths, *, repo: Path | None = None, cfg: dict | None = None) -> bool:
+    """True when the latest pinned record says kill criterion 2 does not fire, or when exactly one exit amendment
+    (<date>-relabel-route.md or <date>-kill2-decision.md) is committed at HEAD in a later commit than that record's
+    pin (step 08's D9, amending step 07 rules section 8). Never raises."""
+    try:
+        from amon.cache.preflight import _git
+        from amon.cascade.score_amend import committed08
+
+        repo, cfg, paths = _defaults(repo, cfg, paths)
+        record = _valid_latest(repo, cfg, paths)
+        if record is None:
+            return False
+        if record["answer"]["kill_criterion_2_fires"] is False:
+            return True
+        exits = [committed08(repo, cfg, name) for name in cfg["score"]["amendments"]["exits"]]
+        exits = [e for e in exits if e is not None]
+        if len(exits) != 1:
+            return False
+        later = exits[0]["commit"]
+        return later != record["pin_commit"] and _git(["merge-base", "--is-ancestor", record["pin_commit"], later],
+                                                      repo).returncode == 0
+    except Exception:
+        return False
 
 
 def counts_unsealed(*, repo: Path | None = None, cfg: dict | None = None, paths=None) -> bool:
-    """True only when labels_committed holds for every drawn round and stage 08's record says no round is owed. Any
-    error (no data root, no config) answers no."""
+    """True only when labels_committed holds for every drawn round, stage 08's pinned record says no round is owed,
+    and kill2_cleared holds (step 08's D9). Any error (no data root, no config) answers no."""
     try:
         repo, cfg, paths = _defaults(repo, cfg, paths)
         rounds = drawn_rounds(paths)
@@ -316,7 +375,9 @@ def counts_unsealed(*, repo: Path | None = None, cfg: dict | None = None, paths=
         return False
     if not all(labels_committed(n, repo=repo, cfg=cfg, paths=paths) for n in rounds):
         return False
-    return stage08_says_no_round_owed(paths)
+    if not stage08_says_no_round_owed(paths, repo=repo, cfg=cfg):
+        return False
+    return kill2_cleared(paths, repo=repo, cfg=cfg)
 
 
 def _defaults(repo, cfg, paths):
