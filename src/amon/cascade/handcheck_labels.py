@@ -128,6 +128,78 @@ def labels_committed(n: int, *, repo: Path | None = None, cfg: dict | None = Non
         return False
 
 
+# --- step 08's input readers (step 08 design: Inputs and reads; D3; T2) ------------------------------------------------
+
+
+class SealedReadError(RuntimeError):
+    """A step 08 reader refused. The message names the check only, never a value."""
+
+
+def _committed_or_refuse(n: int, repo, cfg, paths):
+    repo, cfg, paths = _defaults(repo, cfg, paths)
+    try:
+        problems = labels_problems(int(n), repo=repo, cfg=cfg, paths=paths)
+    except Exception:
+        problems = ["labels_committed raised"]
+    if problems:
+        raise SealedReadError(f"labels_committed({int(n)}) is false")
+    return repo, cfg, paths
+
+
+def committed_key(n: int, *, repo: Path | None = None, cfg: dict | None = None, paths=None) -> dict:
+    """Round n's sealed key.csv and allocation.json, opened only when labels_committed(n) holds and the bytes read hash
+    to the draw amendment's pins (the key to its own pin, the allocation to the store's pinned hash list). Returns
+    {"rows": [dict per key row], "allocation": dict, "key_sha256", "store_sha256_txt", "draw_commit"}. Nothing is
+    printed; a refusal names its check only."""
+    import hashlib
+    import json
+
+    from amon.cache.preflight import read_hash_list
+    from amon.cascade.handcheck_amend import committed, draw_pins
+
+    repo, cfg, paths = _committed_or_refuse(n, repo, cfg, paths)
+    draw = committed(repo, cfg, "draw", n)
+    pins = draw_pins(draw["text"], n)
+    store = paths.round_dir(n)
+    listing = (store / "sha256.txt").read_bytes()
+    if hashlib.sha256(listing).hexdigest() != pins["sha256_txt"]:
+        raise SealedReadError(f"round {int(n)} sha256.txt differs from its pin")
+    data = (store / "sealed" / "key.csv").read_bytes()
+    if hashlib.sha256(data).hexdigest() != pins["key_sha256"]:
+        raise SealedReadError(f"round {int(n)} key.csv differs from its pin")
+    alloc_bytes = (store / "sealed" / "allocation.json").read_bytes()
+    if hashlib.sha256(alloc_bytes).hexdigest() != read_hash_list(store / "sha256.txt").get("sealed/allocation.json"):
+        raise SealedReadError(f"round {int(n)} allocation.json differs from its hash list")
+    rows = _rows(data)
+    if not rows or rows[0] != list(cfg["store"]["files"]["sealed/key.csv"]):
+        raise SealedReadError(f"round {int(n)} key.csv has an unexpected header")
+    header = rows[0]
+    if any(len(r) != len(header) for r in rows[1:]):
+        raise SealedReadError(f"round {int(n)} key.csv has a row of the wrong width")
+    return {"rows": [dict(zip(header, r)) for r in rows[1:]], "allocation": json.loads(alloc_bytes),
+            "key_sha256": pins["key_sha256"], "store_sha256_txt": pins["sha256_txt"], "draw_commit": draw["commit"],
+            "sheet_sha256": pins["sheet_sha256"]}
+
+
+def committed_labels(n: int, *, repo: Path | None = None, cfg: dict | None = None, paths=None) -> dict:
+    """Round n's labels and guesses, from the labels amendment's two csv blocks at HEAD, only when labels_committed(n)
+    holds. Returns {"labels": [{hc_id, label, note}], "guesses": [{hc_id, guess}], "labels_sha256", "guess_sha256",
+    "commit"}. Nothing is printed."""
+    import hashlib
+
+    from amon.cascade.handcheck_amend import committed, labels_blocks
+
+    repo, cfg, paths = _committed_or_refuse(n, repo, cfg, paths)
+    found = committed(repo, cfg, "labels", n)
+    labels, guess = labels_blocks(found["text"], cfg)
+    out = {}
+    for data, key in ((labels, "labels"), (guess, "guesses")):
+        rows = _rows(data)
+        out[key] = [dict(zip(rows[0], r)) for r in rows[1:]]
+    return {**out, "labels_sha256": hashlib.sha256(labels).hexdigest(), "guess_sha256": hashlib.sha256(guess).hexdigest(),
+            "commit": found["commit"], "path": found["path"]}
+
+
 def drawn_rounds(paths) -> list[int]:
     """Every round with a store or a draw in progress under the hand-check root."""
     root = Path(paths.root)
