@@ -133,5 +133,5 @@ score:
 # Step 08's D11. Set by a separate commit after Ryu approves step 08's rehearsal.json at STOP Y. Never by a run. The
 # blind check and every tie-break draw refuse any change under src/, scripts/ or configs/ since its commit.
 rehearsal_step08:
-  sha256: TBD
-  commit: TBD
+  sha256: 01c669953852bf26cf7bbe4814aca945b3efa9f66e20ea90eef89a86e9f17d8a
+  commit: 287e8083b03104026bc70e58602296e45e30a254
