@@ -74,3 +74,24 @@ def test_stop_y_names_the_tests_for_tiebreak_checks_5_and_6():
     source = (Path(__file__).resolve().parent / "test_handcheck_stage.py").read_text()
     for name in re.findall(r"::(test_\w+)", " ".join(TIEBREAK_COVERAGE)):
         assert f"def {name}(" in source
+
+
+def test_rehearse_with_a_real_log_file_opens_nothing_outside_its_folder(project):
+    """The command's own sink appends to reports/step08/rehearse.log under the data root. Check 27 counts every open
+    under the data root outside rehearsal_synthetic/, so no line may be written while the audit is open."""
+    log = project.paths.reports_dir / "rehearse.log"
+    if log.exists():
+        log.unlink()
+    sink = Sink08(log, echo=None)
+    stop = rehearse(repo=project.repo, paths=project.paths, cfg=project.cfg, gate=GATE, state=syn.state(project),
+                    sink=sink)
+    assert stop["pass"]
+    assert next(c for c in stop["checks"] if c["name"] == "no_real_store_opened")["pass"]
+    written = log.read_text().splitlines()
+    assert written == sink.lines and all(allowed_line(line) for line in written)
+    laps = [line for line in written if line.startswith("lap ")]
+    assert {line.split(":")[0] for line in laps} >= {"lap faults", "lap tiebreak_path", "lap after_seal",
+                                                    "lap planted_cases", "lap rehearsal"}
+    # The lap lines come after the audited block closes: after every rehearsal step, before the check lines.
+    first_check = next(i for i, line in enumerate(written) if line.startswith("check 1 kill2_at_15"))
+    assert all(written.index(line) < first_check for line in laps)

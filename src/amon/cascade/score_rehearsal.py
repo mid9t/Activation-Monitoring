@@ -339,10 +339,12 @@ def _rehearse(*, repo: Path, paths, cfg: dict, gate: dict, state: dict | None, s
     since = [time.perf_counter()]
 
     def lap(name: str) -> None:
+        """Records a lap's time only. The command's sink appends to reports/step08/rehearse.log under the data root,
+        and check 27 counts every open there outside rehearsal_synthetic/, so the lap lines are printed after the
+        audited block closes (Ryu's approval at STOP Y, 2026-12-20)."""
         now = time.perf_counter()
         laps[name] = round(laps.get(name, 0.0) + now - since[0], 2)
         since[0] = now
-        sink(f"lap {name}: {laps[name]} s")
 
     work = paths.rehearsal_dir
     if work.exists():
@@ -359,6 +361,8 @@ def _rehearse(*, repo: Path, paths, cfg: dict, gate: dict, state: dict | None, s
         lap("planted_cases")
         found.update(kill2_cases(work, Path(repo), cfg, gate, inner))
         lap("rehearsal")
+    for name, seconds in laps.items():
+        sink(f"lap {name}: {seconds} s")
     data_root = Path(paths.data_root).resolve()
     outside = [p for p in [*audit.paths(), *audit.paths("hash")] if Path(p).resolve().is_relative_to(data_root)
                and not Path(p).resolve().is_relative_to(work.resolve())]
