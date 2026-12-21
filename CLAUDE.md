@@ -10,7 +10,7 @@ This repo runs a pre-registered study: does an uncertainty signal route items fr
 - Durable outputs go to `$AMON_DATA/cache/`, `$AMON_DATA/cache_inputs/`, `$AMON_DATA/guard_inputs/`, `$AMON_DATA/llm/`, `$AMON_DATA/probes/`, `$AMON_DATA/gate1/`, `$AMON_DATA/reports/<step>/`, `$AMON_DATA/audits/` and `$AMON_DATA/logs/`.
 - `processed_archive/builds/`: past builds. They hold secret rows: keep them local, never upload them, never quote from them.
 - `prereg/`: the Gate 1 memo, rubric and amendments. Owned by Ryu.
-- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 09: `docs/Step 09 design: the Gate 1 decision.md`.
+- `docs/`: design docs. Read the design doc for the current step in full before starting it. Step 09: `docs/Step 09 design the Gate 1 decision.md`.
 
 ## Pre-registration (never bend these)
 
