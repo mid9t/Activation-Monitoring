@@ -11,11 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
+from amon.cascade.decision_store import load_decision
 from amon.cascade.inputs import open_gate
 from amon.config import load_config, repo_root, require_paths
 from amon.density import fit_tied_density, min_mahalanobis_sq, reference_quantiles
 from amon.guard import GuardError, guard_read
-from amon.io import read_json, write_json
+from amon.io import write_json
 from amon.probe import ensemble_std, fit_ensemble
 from amon.probe.config import load_probe_config
 from amon.provenance import publish_manifest, write_manifest
@@ -28,7 +29,7 @@ SPLITS = ("train", "trainval", "tune")
 def main(argv: list[str] | None = None) -> int:
     argparse.ArgumentParser(description="Fit Gate 2 signals.").parse_args(argv)
     paths = require_paths()
-    decision = read_json(paths.data_root / "gate1" / "decision.json")
+    decision = load_decision(repo=repo_root(), data_root=paths.data_root)
     if decision["branch"] != "pass":
         raise SystemExit(f"stage 10 runs only after a pass; branch is {decision['branch']}")
     probe_cfg = load_probe_config()

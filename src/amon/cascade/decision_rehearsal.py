@@ -238,6 +238,51 @@ CASES = {f.__name__: f for f in (
     dirty_counts_manifest, dirty_final_manifest, missing_schema_key, second_decide_refuses)}
 
 
+def _script10(study):
+    """Script 10 as a module, with the sandbox's repo and data root in place of the real ones."""
+    import importlib.util
+    from types import SimpleNamespace
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "10_fit_signals.py"
+    spec = importlib.util.spec_from_file_location("script_10_rehearsed", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.repo_root = lambda: study.repo
+    module.require_paths = lambda: SimpleNamespace(data_root=study.data, device="cpu")
+
+    def opened(*args, **kwargs):
+        raise AssertionError("script 10 went past the decision")
+
+    module.open_gate = opened
+    return module
+
+
+def pin_decision(study) -> None:
+    """What Ryu's commit after STOP DD does, in the sandbox: the drafted pin."""
+    syn.amend(study.repo, "2026-12-22-step09-decision.md", (study.paths.reports_dir / "amendment_decision_draft.md").read_text())
+
+
+def the_lock_on_step_10(work, repo):
+    """load_decision refuses before the planted pin and answers after it; script 10 refuses without the pin."""
+    from amon.cascade.decision_store import DecisionStoreError, load_decision
+
+    study = build_decision_study(work, repo)
+    decision = expect(study, "pass", "A")
+    module = _script10(study)
+    for read in (lambda: load_decision(repo=study.repo, data_root=study.data), lambda: module.main([])):
+        try:
+            read()
+        except DecisionStoreError as error:
+            need("not committed at HEAD" in str(error), f"refused for another reason: {error}")
+        else:
+            raise AssertionError("the decision was read without its pin")
+    pin_decision(study)
+    need(load_decision(repo=study.repo, data_root=study.data) == decision, "load_decision does not return the decision")
+
+
+CASES["the_lock_on_step_10"] = the_lock_on_step_10
+
+
 # --- the run -------------------------------------------------------------------------------------------------------
 
 
