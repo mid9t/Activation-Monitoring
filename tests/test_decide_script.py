@@ -1,47 +1,50 @@
-"""Stage 09's script refuses a dirty manifest and a prereg tree that is not the tag."""
+"""Stage 09's script: its commands take no input, shift or branch, and dirty manifests and an edited memo refuse."""
+
+from __future__ import annotations
 
 import importlib.util
-import json
-import subprocess
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-_PATH = Path(__file__).resolve().parents[1] / "scripts" / "09_gate1_decide.py"
-_SPEC = importlib.util.spec_from_file_location("gate1_decide", _PATH)
+import amon.config
+from amon.cascade import score_synthetic as syn
+from amon.cascade.decision_synthetic import build_decision_study
+from decision_fixture import ROOT
+
+_SPEC = importlib.util.spec_from_file_location("gate1_decide", ROOT / "scripts" / "09_gate1_decide.py")
 gate1_decide = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(gate1_decide)
 
 
-def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+def main_on(study, monkeypatch, *argv) -> int:
+    monkeypatch.setattr(amon.config, "repo_root", lambda: study.repo)
+    monkeypatch.setattr(amon.config, "require_paths", lambda: SimpleNamespace(data_root=study.data))
+    monkeypatch.setattr(gate1_decide, "configs_for", lambda repo, data: {
+        "cfg": study.cfg, "gate": study.gate, "hand_cfg": study.hand_cfg, "paths": study.paths})
+    return gate1_decide.main(list(argv))
 
 
-def test_decide_script_refuses_dirty_manifest(tmp_path, monkeypatch):
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"git": {"dirty": True, "commit": "abc"}}) + "\n")
-    with pytest.raises(SystemExit):
-        gate1_decide.main(["--manifest", str(manifest), "--check-only"])
+@pytest.mark.parametrize("kind,words", [("counts_dirty", "code_dirty: false"), ("final_dirty", "dirty: false")])
+def test_decide_script_refuses_dirty_manifest(tmp_path, monkeypatch, capsys, kind, words):
+    study = build_decision_study(tmp_path, ROOT, **{kind: True})
+    assert main_on(study, monkeypatch, "decide") == 2
+    assert words in capsys.readouterr().out and not study.paths.store.exists()
 
 
-def test_decide_script_refuses_smoke_manifest(tmp_path):
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps({"git": {"dirty": False, "commit": "abc"}, "smoke": True}) + "\n")
-    with pytest.raises(SystemExit):
-        gate1_decide.main(["--manifest", str(manifest), "--check-only"])
+def test_decide_script_refuses_prereg_that_differs_from_the_tag(tmp_path, monkeypatch, capsys):
+    study = build_decision_study(tmp_path, ROOT)
+    assert main_on(study, monkeypatch, "preflight") == 0                 # check 6 waits; nothing fails
+    memo = (study.repo / "prereg" / "gate1_memo.md").read_text()
+    syn.commit_file(study.repo, "prereg/gate1_memo.md", memo + "edited after the tag\n")
+    assert main_on(study, monkeypatch, "decide") == 2
+    assert "gate1_memo.md differs from gate1-prereg" in capsys.readouterr().out
+    assert main_on(study, monkeypatch, "preflight") == 2
 
 
-def test_decide_script_refuses_prereg_that_differs_from_the_tag(tmp_path, monkeypatch):
-    _git(tmp_path, "init")
-    _git(tmp_path, "config", "user.email", "test@example.com")
-    _git(tmp_path, "config", "user.name", "Test")
-    prereg = tmp_path / "prereg"
-    prereg.mkdir()
-    (prereg / "gate1_memo.md").write_text("frozen\n")
-    _git(tmp_path, "add", "prereg")
-    _git(tmp_path, "commit", "-m", "prereg")
-    _git(tmp_path, "tag", "gate1-prereg")
-    (prereg / "gate1_memo.md").write_text("edited after the tag\n")
-    monkeypatch.setattr(gate1_decide, "repo_root", lambda: tmp_path)
-    with pytest.raises(SystemExit):
-        gate1_decide.main(["--repo", str(tmp_path), "--check-prereg"])
+@pytest.mark.parametrize("argv", [[], ["decide", "--shift", "A"], ["decide", "--branch", "pass"], ["decide", "--manifest", "x"],
+                                  ["decide", "--data-root", "x"], ["decide", "--check-only"], ["swap"]])
+def test_no_argument_names_an_input_a_shift_or_a_branch(argv, capsys):
+    with pytest.raises(SystemExit) as error:
+        gate1_decide.main(argv)
+    assert error.value.code == 2
