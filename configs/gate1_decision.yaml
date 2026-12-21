@@ -149,5 +149,5 @@ decision_keys:
 # Set by a separate commit after Ryu approves rehearsal.json at STOP CC. Never by a run. decide refuses any change
 # under src/, scripts/ or configs/ since its commit, this block's own lines excepted.
 rehearsal_step09:
-  sha256: TBD
-  commit: TBD
+  sha256: 6af1134d31b33c3fe6265a3f79ae6ceaecac16c9dcfde697dfb6f0eae24fdd70
+  commit: c71b3b24ffe27e56cb3d69f8e62b8362239b4b16
