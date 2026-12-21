@@ -6,9 +6,9 @@ The harness is the `amon` package. It trains a linear activation probe on Llama-
 
 The decision rules are pre-registered in [`prereg/gate1_memo.md`](prereg/gate1_memo.md). The October schedule and the compute plan that produced this harness are kept in [`docs/gate1_implementation_plan.md`](docs/gate1_implementation_plan.md).
 
-## Status, December 14, 2026
+## Status, December 21, 2026
 
-The datasets are built and frozen, and the probe results are ready. Gate 1 has not run yet.
+The datasets are built and frozen, and the probe, the thresholds, the Gate 1 counts and the hand check are done. The Gate 1 decision has not run.
 
 | Stage | Status | Result |
 | --- | --- | --- |
@@ -16,7 +16,11 @@ The datasets are built and frozen, and the probe results are ready. Gate 1 has n
 | Activations (`02`) | Cached and verified | 45.1 million tokens, plus 14,189 per-turn readings for multi-turn jailbreaks; 12 of 12 verification checks passed |
 | Llama Guard (`03`) | Scored and verified | Log-odds for every item and every user turn; both format gates passed in all 13 splits |
 | Probe (`04`) | Trained, frozen and verified | Layer 12, `C` = 1e-3; all five sanity checks passed |
-| Thresholds to Gate 1 decision (`05`–`09`) | Not run | |
+| Thresholds (`05`) | Fit, pinned and verified | Tune pool of 87,114 rows; the 5% band defers 4,356. All fourteen verify checks passed |
+| Gate 1 counts (`06`) | Counted, verified and reported | Condition (a) passed: Llama Guard’s error is lower on held-out A and B. All sixteen verify checks passed |
+| Hand-check sample (`07`) | Drawn, labelled and pinned | 90 rows. All fifteen verify checks passed; the labels are committed |
+| Hand-check score (`08`) | Scored and reported | Kill criterion 2 did not fire (4 of 50). Condition (b) passes on A and B and fails on C |
+| Gate 1 decision (`09`) | Not run | |
 
 ### Probe results
 
@@ -40,7 +44,7 @@ Layer 12 was the only layer within one standard error of the best. At layer 12, 
 | Token count alone, train-val AUROC | reported only | 0.379 |
 | Refit in a second process | bit-identical | bit-identical |
 
-Probe logits exist for all 13 splits. Held-out logits have not been summarized; only the Gate 1 stages read them, through `amon.guard`. Changes made after the tag are dated files in [`prereg/amendments/`](prereg/amendments/), and the design for each step is in [`docs/`](docs/).
+Probe logits exist for all 13 splits. The Gate 1 counts and the hand-check score are in the step 06 and step 08 reports, written after the hand-check seal opened. Changes made after the tag are dated files in [`prereg/amendments/`](prereg/amendments/), and the design for each step is in [`docs/`](docs/).
 
 ## What DeepMind showed
 
