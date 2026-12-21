@@ -43,17 +43,3 @@ def headroom_counts(z, llm_pred, y, t0, t1, tokens) -> dict:
         "n": n,
         "n_deferred": int(deferred.sum()),
     }
-
-
-def discount(f: float, u: float, r: float, r_f: float, r_u: float) -> dict:
-    """Hand-check discount. Unclear labels are already inside r_F and r_U."""
-    f_adj = f * (1.0 - r_f)
-    r_adj = r - r_f * f - r_u * u
-    frac = (f_adj / r_adj) if r_adj > 0 else 0.0
-    return {"F_adj": f_adj, "R_adj": r_adj, "F_adj_over_R_adj": frac}
-
-
-def shift_passes(f_adj: float, r_adj: float, min_f: float, min_frac: float) -> bool:
-    if r_adj <= 0:
-        return False
-    return (f_adj >= min_f) and ((f_adj / r_adj) >= min_frac)
