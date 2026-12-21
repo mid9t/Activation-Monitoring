@@ -31,10 +31,6 @@ class DirtyTreeError(RuntimeError):
     """Stage 09 will not score inputs produced from a dirty tree."""
 
 
-class PreregError(RuntimeError):
-    """prereg/ does not match the gate1-prereg tag."""
-
-
 class SmokeManifestError(RuntimeError):
     """Stage 09 will not score a smoke run."""
 
@@ -197,20 +193,6 @@ def refuse_smoke_inputs(manifests: list[Path]) -> None:
     bad = [str(path) for path in manifests if json.loads(Path(path).read_text()).get("smoke")]
     if bad:
         raise SmokeManifestError("refusing smoke manifests: " + ", ".join(bad))
-
-
-def prereg_matches_tag(root: Path | None = None, tag: str = "gate1-prereg") -> None:
-    """Raise unless prereg/ matches the tree of `tag`."""
-    root = root or repo_root()
-    tagged = _git(["rev-parse", "--verify", f"{tag}^{{commit}}"], root)
-    if tagged.returncode != 0:
-        raise PreregError(
-            f"tag {tag} is missing. Checkpoint 1 is the owner committing and tagging prereg/."
-        )
-    diff = _git(["diff", "--exit-code", tag, "--", "prereg"], root)
-    if diff.returncode != 0:
-        detail = (diff.stdout or diff.stderr).strip()
-        raise PreregError(f"prereg/ differs from {tag}. {detail}")
 
 
 def publish_manifest(manifest: Path, name: str, manifests_dir: Path | None = None) -> Path:

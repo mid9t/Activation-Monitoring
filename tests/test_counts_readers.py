@@ -15,7 +15,7 @@ import pandas as pd
 import pytest
 
 import amon.guard
-from amon.cascade.counts_store import StoreError, write_hash_list
+from amon.cascade.counts_store import write_hash_list
 from cache_fixture import git
 import handcheck_fixture as hf
 from gate_fixture import A2_MULTITURN_CELL, build_gate, fit_store, gate_inputs, pinned_counts_store
@@ -145,18 +145,18 @@ def counts_store(fx, *, commit: bool = True) -> tuple[Path, dict]:
     return store, payload
 
 
-def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
+def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch, tmp_path):
     """Stage 08 reads the counts only through load_counts, after its preflight passes: with the store unpinned and no
-    step 08 amendment, its blind command refuses before it opens anything (step 08's D4). Stage 09 still reads the
-    counts through load_counts only."""
-    stage08, stage09 = script("08_handcheck_score.py"), script("09_gate1_decide.py")
+    step 08 amendment, its blind command refuses before it opens anything (step 08's D4). Stage 09 refuses the
+    unpinned store too, and with the pin its decision holds the store's own values."""
+    stage08 = script("08_handcheck_score.py")
     import amon.cascade.counts_store as counts_store_module
     from amon.cascade.handcheck_config import load_handcheck_config
     from amon.cascade.score_config import score_paths
     from amon.cascade.score_stage import StageError08
     from amon.config import load_config
 
-    store, payload = counts_store(fx, commit=False)
+    counts_store(fx, commit=False)
     opened = []
     monkeypatch.setattr(counts_store_module, "load_counts", lambda *a, **k: opened.append(1))
     with mock.patch.dict(os.environ, {"AMON_DATA": str(fx.data)}):
@@ -166,25 +166,27 @@ def test_stages_08_and_09_read_the_counts_store(fx, monkeypatch):
                       paths=score_paths(hcfg, fx.data, fx.repo))
     assert opened == []
     monkeypatch.undo()
-    monkeypatch.setattr(amon.guard, "repo_root", lambda: fx.repo)
-    monkeypatch.setattr(stage09, "prereg_matches_tag", lambda root: None)     # step 09 replaces it (I-72)
-    with pytest.raises(StoreError, match="not committed at HEAD"):
-        stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)])
-    digest = write_hash_list(store)
-    (fx.repo / "prereg" / "amendments" / "2026-12-20-step06-counts.md").write_text(f"```text\n{digest}  counts/sha256.txt\n```\n")
-    git(fx.repo, "add", "-A")
-    git(fx.repo, "commit", "-q", "-m", "counts store pinned")
-    handcheck = fx.data / "gate1" / "handcheck"
-    handcheck.mkdir(parents=True)
-    seen = {}
-    (handcheck / "results.json").write_text(json.dumps({"discount": {"A": 1.0}}) + "\n")
-    monkeypatch.setattr(stage09, "decide", lambda condition_a, discounts, hand, **k: seen.update(a=condition_a, **k) or {"branch": "pass"})
-    assert stage09.main(["--repo", str(fx.repo), "--data-root", str(fx.data)]) == 0
-    assert seen["a"] == payload["condition_a.json"]
-    assert seen["deferred"] == {shift: payload[f"counts_{shift}.json"]["n_deferred"] for shift in "ABC"}
-    assert seen["deff"] == {shift: payload[f"counts_{shift}.json"]["deff"] for shift in "ABC"}
-    decision = json.loads((fx.data / "gate1" / "decision.json").read_text())
-    assert decision["llm_miss_share_low_recall_strata"] == 0.25
+    from amon.cascade.decision_rehearsal import decide_on
+    from amon.cascade.decision_stage import StageError09
+    from amon.cascade.decision_synthetic import build_decision_study
+
+    study = build_decision_study(tmp_path, ROOT)
+    pin = next((study.repo / "prereg" / "amendments").glob("*-step06-counts.md"))
+    text = pin.read_text()
+    git(study.repo, "rm", "-q", str(pin))
+    git(study.repo, "commit", "-q", "-m", "counts store unpinned")
+    with pytest.raises(StageError09, match="check seal_and_counts failed"):
+        decide_on(study)
+    pin.write_text(text)
+    git(study.repo, "add", "-A")
+    git(study.repo, "commit", "-q", "-m", "counts store pinned")
+    decision = decide_on(study)["decision"]
+    stored = {s: json.loads((study.hand.counts_store / f"counts_{s}.json").read_text()) for s in "ABC"}
+    condition_a = json.loads((study.hand.counts_store / "condition_a.json").read_text())
+    assert decision["condition_a"]["pass"] is condition_a["verdict"]["pass"] is True
+    assert {s: decision["section14"]["shifts"][s]["D"] for s in "ABC"} == {s: stored[s]["n_deferred"] for s in "ABC"}
+    assert {s: decision["section14"]["shifts"][s]["deff"] for s in "ABC"} == {s: stored[s]["deff"] for s in "ABC"}
+    assert decision["reported_only"]["llm_miss_share_low_recall_strata"]["value"] == 0.25
 
 
 def test_no_flat_gate1_path_left():

@@ -1,0 +1,153 @@
+# Step 09: the Gate 1 decision. Design: docs/Step 09 design the Gate 1 decision.md (D1 to D15, approved 2026-12-21).
+# The memo governs, with its dated amendments. The step 09 rules amendment's numbers block states every rule value
+# below, and preflight compares them. No run writes this file: the rehearsal_step09 block is set by a separate commit
+# after STOP CC.
+
+decision_order: [a, labels, b, pass]     # memo section 12; the first check that fails names the branch
+a_min_wins: 2                            # memo section 9; compared with the stored verdict, never applied to a double
+kept_shift_ties: [A, C, B]               # memo section 3. Label rounds use handcheck.yaml's tiebreak_order, A, B, C
+deciding_band: 5                         # memo section 11
+pass_b: {min_F_adj: 200, min_frac: 0.25} # memo section 11; copied into decision.json, never applied to a count here
+materiality: 0.10                        # memo section 14
+confound_ratio: 1.5                      # memo section 13; used by the report-only ceiling (D7)
+
+# Relative to $AMON_DATA. The store is written once. After a fault found later, run: 2 names decision_run2/ and the
+# pin names the store that counts.
+decision_store: gate1/c9c2c6e/decision
+run: 1
+reports_dir: reports/step09
+
+amendments: {rules: step09, pin: step09-decision}
+
+# D2: step 08's final store, named before the run. results.json is not pinned by an amendment; these two values come
+# from reports/step08/stop_aa.md, and results.json must also equal the pinned blind record.
+step08_final:
+  results_json: 4ef76d7d68f6acf542e7fa1c3678610ff3bde678d4f17d3f2b217f9116561aff
+  sha256_txt: 03928545224722e94416cf6b695ec5b2518443d1e12bd7bbd1803c682d1c76eb
+
+# The fixed list: every file of the decision store, and every column of its tables.
+store_files:
+  decision.json: null
+  tables/decision.csv: [item, value]
+  tables/order.csv: [check, pass]
+  tables/condition_a.csv: [set, metric, probe_error, llm_error, difference_probe_minus_llm, difference_lo, difference_hi,
+                           scheme, probe_whole, llm_whole, llm_lower]
+  tables/condition_b.csv: [shift, verdict_b, kept_F_adj_exact, kept_F_adj, F, U, I, R, D, N, scheme, F_lo, F_hi,
+                           F_over_R_lo, F_over_R_hi]
+  tables/condition_b_sets.csv: [shift, set, end, F_adj_exact, F_adj, R_adj_exact, R_adj, ratio_exact, ratio, pass]
+  tables/deferral.csv: [shift, items, items_lo, items_hi, tokens, tokens_lo, tokens_hi]
+  tables/labels.csv: [set, stratum, k, n, rate_exact, rate, wilson_lo, wilson_hi, from_pooled]
+  tables/kill_criterion_2.csv: [k, n, over, fires]
+  tables/rounds.csv: [round, shift, key_sha256, labels_commit]
+  tables/section14.csv: [shift, D, F, N, m, deff, weight, gain, delta, F_adj, can_support_positive,
+                         can_support_positive_raw_F]
+  tables/ceiling.csv: [shift, probe_errors_inside_band, D, best_net_gain_at_band, d_at_ratio, best_net_gain_at_ratio]
+  tables/inputs.csv: [file, sha256, pin]
+  tables/amendments.csv: [path, commit, sha256]
+  checks/verify.json: null
+  checks/determinism.json: null
+  manifest.json: null
+  sha256.txt: null
+
+# decision.json's keys, closed: the writer refuses a missing key or an extra one. null is a value (never an object);
+# a name ending in "?" may hold null in place of its object; "*" stands for any name; [x] is a list of x.
+decision_keys:
+  branch: null
+  order: [{check: null, pass: null}]
+  kept_shift: null
+  kept_F_adj?: &fraction {exact: null, value: null}
+  condition_a:
+    sets:
+      tune_adversarial: &a_set
+        probe_error: null
+        llm_error: null
+        difference_probe_minus_llm: null
+        metric: null
+        n: null
+        decides_scheme: null
+        intervals: {probe_error: null, llm_error: null, difference_probe_minus_llm: null}
+        whole_numbers: {probe: null, llm: null, denominator: null}
+        llm_lower: null
+      A: *a_set
+      B: *a_set
+      C: *a_set
+    wins: null
+    n_wins: null
+    min_wins: null
+    pass: null
+  condition_b:
+    band: null
+    min_F_adj: null
+    min_frac: null
+    pass: null
+    passing_shifts: null
+    shifts:
+      A: &b_shift
+        verdict_b: null
+        kept_F_adj: *fraction
+        sets:
+          "*":
+            point: &discount {F_adj: *fraction, R_adj: *fraction, "ratio?": *fraction, pass: null}
+            upper: *discount
+        F: null
+        U: null
+        I: null
+        R: null
+        D: null
+        N: null
+        interval: {scheme: null, F: null, F_over_R: null}
+        deferral: {items: null, items_interval: null, tokens: null, tokens_interval: null}
+      B: *b_shift
+      C: *b_shift
+  labels:
+    r_F: &rate {k: null, n: null, rate: *fraction, wilson: null, empty: null, from_pooled: null}
+    r_U: *rate
+    rate_sets: {"*": {F: *rate, U: *rate}}
+    kill_criterion_2: {k: null, n: null, over: null, fires: null, "exit?": {path: null, commit: null}}
+  tie_break:
+    ran: null
+    rounds: [{round: null, shift: null, key_sha256: null, labels_commit: null}]
+    flips: {A: null, B: null, C: null}
+  section14:
+    materiality: null
+    shifts:
+      A: &s14 {D: null, F: null, N: null, m: null, deff: null, deff_below_one: null, weight: null, gain: null,
+               delta: null, can_support_positive: null, can_support_positive_raw_F: null}
+      B: *s14
+      C: *s14
+  delta?: {value: null, shift: null, unit: null}
+  handcheck_key: null
+  reported_only:
+    ceiling:
+      label: null
+      confound_ratio: null
+      shifts:
+        A: &ceiling
+          probe_errors_inside_band: null
+          at_band: {deferred: null, best_net_gain: null}
+          at_ratio: {deferred: null, best_net_gain: null}
+        B: *ceiling
+        C: *ceiling
+    llm_miss_share_low_recall_strata: {label: null, value: null}
+  inputs:
+    files: {"*": {sha256: null, pin: null}}
+    upstream:
+      cache: null
+      guard_store: null
+      probe_store: null
+      thresholds: null
+      items_parquet: null
+      language_groups: null
+      ids: {"*": null}
+      configs: {"*": null}
+  prereg:
+    tag: null
+    tag_object: null
+    tag_commit: null
+    amendments: [{path: null, commit: null, sha256: null}]
+
+# Set by a separate commit after Ryu approves rehearsal.json at STOP CC. Never by a run. decide refuses any change
+# under src/, scripts/ or configs/ since its commit, this block's own lines excepted.
+rehearsal_step09:
+  sha256: 6af1134d31b33c3fe6265a3f79ae6ceaecac16c9dcfde697dfb6f0eae24fdd70
+  commit: c71b3b24ffe27e56cb3d69f8e62b8362239b4b16
